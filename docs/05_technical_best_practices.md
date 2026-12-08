@@ -49,6 +49,25 @@ Three policies, used deliberately:
 
 Expectation metrics are written to the pipeline **event log**, which the bundle publishes as a Unity Catalog table (`pipeline_event_log`) so it can be queried and charted. See [04_data_quality.md](04_data_quality.md).
 
+## Metric views: one definition per KPI
+
+The gold layer stores facts at a fixed grain. The questions people ask need ratios at any grain: average ticket by channel and daypart, productivity by segment and month, YoY by market, forecast error by cluster. Seven **Unity Catalog metric views** sit on top of the gold and ML tables and define each measure once ([11_metric_views.md](11_metric_views.md)):
+
+* **Correct aggregation by construction.** Measures are ratios of sums: per store-day, lift against the baseline, and WMAPE, which is sum of errors over sum of actuals. Rules such as "channel mix only on new-POS days" live inside the measure (`FILTER (WHERE pos_system = 'New')`), not in every query.
+* **Year over year without self-joins:** window measures with `offset: -12 month`.
+* **Built for consumers.** Display names, formats and synonyms serve the dashboard and Genie. Joins to the ML outputs turn store segments and demand-pattern clusters into dimensions of every KPI.
+* **Deployed and tested like code.** YAML in the repository with catalog and schema placeholders, published by the job on the SQL warehouse and smoke-tested on every publish. CI checks the YAML, and a reconciliation query proves every KPI equals the SQL it replaced (202 of 202 match).
+
+## Ingestion that does not depend on where the export lands
+
+Only one bundle variable, `raw_volume_path`, tells the pipeline where the POS exports are. That one setting serves three operating modes without touching `src/` ([10_pos_ingestion_modes.md](10_pos_ingestion_modes.md)):
+
+* **Uploads to a managed volume.**
+* **The BI team's Azure Data Lake, read in place** through an external volume, with a managed identity and read-only grants.
+* **A copy of that lake, made by an idempotent sync job** that never overwrites a file, for workspaces that cannot register the lake.
+
+Auto Loader and the file-arrival trigger see nested folders, so the lake keeps its own layout.
+
 ## Engineering practices
 
 * **Everything as code (Declarative Automation Bundles).** Pipeline, job, schema, dashboard, variables and targets are in YAML (the dashboard's datasets take the target's catalog and schema, so the same definition serves dev and prod); `databricks bundle validate/deploy` is the only way resources reach the workspace. `dev` (development mode: prefixed names, paused trigger, `development: true` pipeline) and `prod` targets share the same definitions.
@@ -57,8 +76,14 @@ Expectation metrics are written to the pipeline **event log**, which the bundle 
 * **Idempotent and re-runnable.** Checkpointed Auto Loader, AUTO CDC, declarative MVs and overwrite-mode ML outputs mean a Repair run or a full refresh gives the same result. See [02_pipeline_job.md](02_pipeline_job.md).
 * **Fail-soft for optional data, fail-hard for core data.** An outage of a sports API never blocks sales reporting (`run_if: ALL_DONE`), while a sales-quality breach stops the ML and KPI publication.
 * **Independent reconciliation.** A separate pandas implementation (`tools/eda/eda_taco_bueno.py`) recomputes the core metrics from the raw files; `tests/validation/validate_pipeline_vs_eda.sql` compares both. That comparison surfaced the reused-check-number bug that both implementations originally shared.
-* **Unit tests and CI.** Pure-Python ingestion logic (geocoding rules, API parsers, venue fixes) is covered by `pytest` with fixtures, no network. GitHub Actions runs lint and tests on every push and validates the bundle when workspace secrets are configured.
-* **ML lifecycle.** Every training run is an MLflow run (parameters, backtest metrics, model artifact with signature); models are registered in Unity Catalog. Forecasts carry the `mlflow_run_id` that produced them.
+* **Unit tests and CI.** `pytest` covers the pure-Python logic with fixtures and no network:
+  * ingestion: geocoding rules, API parsers, venue fixes, the ADLS sync plan;
+  * forecasting: WMAPE, rolling windows, candidate models, champion selection;
+  * metric view definitions.
+
+  GitHub Actions runs lint and tests on every push and validates the bundle when workspace secrets are configured.
+* **ML lifecycle.** Every training run is an MLflow run (parameters, backtest metrics, model artifact with signature), and models are registered in Unity Catalog. Forecasts carry the `mlflow_run_id` that produced them, and the model behind every product row. The model choice itself is evaluated out of sample: champions are chosen on rolling windows that end before the backtest window. Each run re-scores the alternatives, the previous method included.
+* **Notebooks stay thin.** The forecasting logic lives in an importable package (`src/forecasting`), the same code the notebook runs, the unit tests exercise, and the walk-forward tool (`tools/ml/evaluate_model_selection.py`) replays on any test window.
 * **Observability.** Pipeline and job e-mail alerts, a job health rule on duration, the queryable event log and the `dq_gate_results` history table.
 * **Security and governance.** Unity Catalog for every table, volume and model; no credentials in the repo (CLI OAuth locally, secrets in CI); business data is excluded by `.gitignore`.
 * **Cost.** Serverless compute in triggered mode (the pipeline is not continuous) and incremental processing everywhere: a daily run touches one new file.
@@ -74,3 +99,6 @@ Expectation metrics are written to the pipeline **event log**, which the bundle 
 | 4-ticket difference in reconciliation counts | floating-point noise at the 2-cent threshold | compare in whole cents |
 | Python job task fails with `NameError: __file__` / `SystemExit: 0` | serverless runs scripts through `exec()` inside IPython | path from the code object; exit explicitly only on errors |
 | Inflated event lifts (+25% on no-game days) | mean of ratios dominated by tiny baselines (new stores, partial days) | ratio of sums plus median |
+| Holiday names without apostrophe ("Mothers Day") on the dashboard | Spark SQL reads `'Mother''s Day'` as two adjacent literals and concatenates them | backslash escapes (`'Mother\'s Day'`) in `mv_dim_calendar.sql` |
+| Product forecast worse than the naive baseline (9.4-9.8% vs 8.1%) | the model was chosen per series on one validation window, and the choice did not survive the July 2026 price increase | cluster-based selection, pooled over several rolling windows (7.5%) |
+| Two runs on identical data gave different forecasts | scikit-learn's gradient boosting early-stops on a random 10% of rows chosen by position above 10,000 rows, and Spark returns query results in no fixed order | fixed iteration budget without a random holdout; a unit test shuffles the training rows; the model choice was re-checked under four random seeds |

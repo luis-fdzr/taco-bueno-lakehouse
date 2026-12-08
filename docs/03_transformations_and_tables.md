@@ -1,6 +1,6 @@
 # Transformations and tables
 
-Every table lives in `workspace.taco_bueno` (prod) or `workspace.dev_<user>_taco_bueno` (dev). Row counts are from the full run over the 597 raw files. Prefixes: `st_` streaming table, `mv_` materialized view, `ml_` model output.
+Every table lives in `workspace.taco_bueno` (prod) or `workspace.dev_<user>_taco_bueno` (dev). Row counts are from the full run over the 597 raw files. Prefixes: `st_` streaming table, `mv_` materialized view, `ml_` model output, `metric_` metric view (semantic layer), `dq_` quality history.
 
 ## Table catalog
 
@@ -27,9 +27,12 @@ Every table lives in `workspace.taco_bueno` (prod) or `workspace.dev_<user>_taco
 | Gold | `st_daily_revenue` | store x day x channel | 156,091 | Append-only streaming ledger, finalized by watermark. |
 | ML | `ml_store_segments`, `ml_store_segment_profiles` | store / segment | see [07](07_ml_models.md) | K-means store segments and their profiles. |
 | ML | `ml_product_segments` | product | | Demand-pattern clusters. |
-| ML | `ml_demand_forecast`, `ml_market_forecast` | day x product / day x market | | Forecasts with prediction bands. |
+| ML | `ml_demand_forecast`, `ml_market_forecast` | day x product / day x market | 4,085 / 570 | Forecasts with prediction bands; product rows carry their cluster, selection group and champion model. |
 | ML | `ml_strong_dates` | day x scope | | Strong/weak days, historical and forecast, with drivers. |
-| ML | `ml_forecast_backtest`, `ml_forecast_metrics`, `ml_feature_importance` | | | Model evaluation. |
+| ML | `ml_forecast_backtest`, `ml_forecast_metrics`, `ml_feature_importance` | | | Model evaluation (backtest rows record the model and selection group). |
+| ML | `ml_model_leaderboard` | evaluation x selection group x candidate | 96 | Pooled WMAPE, bias and rank of every candidate model per group, on the selection windows, the test window and the production windows; `is_champion` marks the chosen one. |
+| ML | `ml_model_selection_strategies` | way of choosing the model | 6 | Out-of-sample WMAPE (total, menu items, bundles) of every selection strategy, the previous method included. |
+| Semantic | `metric_store_sales`, `metric_ticket_mix`, `metric_product_demand`, `metric_product_forecast`, `metric_market_forecast`, `metric_forecast_accuracy`, `metric_data_quality` | metric views | | One definition per KPI for the dashboard, Genie and SQL ([11](11_metric_views.md)). |
 | Quality | `dq_gate_results`, `pipeline_event_log` | check run / pipeline event | | History of quality checks and expectation metrics. |
 
 ## Main transformations
@@ -67,7 +70,7 @@ Every table lives in `workspace.taco_bueno` (prod) or `workspace.dev_<user>_taco
 ### 4. Enrichment (silver dimensions)
 
 * **Stores**: FULL OUTER JOIN of the business city file and the sales, so both gaps stay visible: 11 stores sell but are missing from the city file, and 32 listed stores have no sales in the period. Markets are assigned by distance to metro anchors (DFW, Oklahoma City, Tulsa, Houston; others by state).
-* **Calendar**: rule-based holidays (e.g. Thanksgiving = 4th Thursday of November, Super Bowl Sunday = 2nd Sunday of February), so future dates are covered without reference files.
+* **Calendar**: rule-based holidays (e.g. Thanksgiving = 4th Thursday of November, Super Bowl Sunday = 2nd Sunday of February), so future dates are covered without reference files. Names with an apostrophe are written with a backslash escape (`'Mother\'s Day'`). Spark SQL reads `'Mother''s Day'` as two adjacent literals and joins them into "Mothers Day", which is how seven holiday names first lost their apostrophe.
 * **Teams and exposure**: a team's home is derived from its own home games. Each store is paired with every game within the local radius (venue <= 50 km) or involving a regional team (home within 320 km), plus national marquee events. Details in [08_sports_events.md](08_sports_events.md).
 
 ### 5. Aggregation and modeling inputs (gold)
@@ -79,4 +82,8 @@ Every table lives in `workspace.taco_bueno` (prod) or `workspace.dev_<user>_taco
 
 ### 6. Modeling (ML notebooks)
 
-Segmentation and forecasting run as job tasks on top of the gold tables; see [07_ml_models.md](07_ml_models.md).
+Segmentation and forecasting run as job tasks on top of the gold tables. The product clusters from the segmentation choose, by backtest WMAPE, which of eight candidate models forecasts each product; see [07_ml_models.md](07_ml_models.md).
+
+### 7. Semantic layer (metric views)
+
+The last job task publishes seven Unity Catalog metric views over the gold and ML tables. They are YAML definitions of every KPI with its dimensions, formats and synonyms, and the dashboard and Genie read them; see [11_metric_views.md](11_metric_views.md).

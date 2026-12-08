@@ -11,7 +11,7 @@ The figures below come from the gold and ML tables. Each one can be reproduced w
 3. **Delivery is the growth channel:** from 10.4% of sales in February 2026 to 14.0% in September, with tickets of about $22 vs $12.5 at the drive-thru.
 4. **Dallas-Fort Worth underperforms.** It has half of the stores (59) but the lowest productivity, $2,469 per store-day vs $3,749 in Tulsa. 41 of its 59 stores are in the lunch-driven or low-volume segments.
 5. **Calendar matters more than sports.** Holidays move sales by -29% to +10%, and the biggest shocks are region-wide drops that look weather-driven. Game days shift sales by a few percent, and big weekend games *reduce* restaurant traffic.
-6. **Forecasts beat a seasonal-naive baseline for traffic and combos** (3.3% vs 3.9% WAPE on chain tickets, 7.5% vs 10.4% for bundles) but not yet for single menu items.
+6. **Forecasts beat a seasonal-naive baseline for traffic and now for products too.** Chain tickets have 3.3% vs 3.9% WMAPE. Product and combo demand improved from 9.4% to 7.5% WMAPE (naive 8.1%) once the model was chosen per product cluster with rolling backtests, instead of per product on a single window.
 
 ## 1. Sales trend and pricing
 
@@ -75,9 +75,11 @@ Forecast strong and weak dates for the rest of 2026 (`ml_strong_dates`):
 |---|---:|---|---|
 | Sun Oct 25 | -14.6% | Weak | NFL Sunday (Giants at Texans) |
 | Thu Nov 26 | -14.4% | Weak | Thanksgiving; Eagles at Cowboys |
+| Fri Dec 11 | +7.5% | Strong | none of the tracked factors |
 | Sun Dec 20 | +11.0% | Strong | Last Sunday before Christmas; Cowboys at Rams |
+| Sat Dec 26 | +7.1% | Strong | Day after Christmas |
 | Sun Dec 27 | +7.6% | Strong | Jaguars at Cowboys |
-| Thu Dec 31 | -11.9% | Weak | New Year's Eve |
+| Thu Dec 31 | -10.8% | Weak | New Year's Eve; Texas Bowl and Sun Bowl |
 
 **Business value:** staffing and inventory can be planned around a dated calendar of strong and weak days. The Cinco de Mayo and National Taco Day results show untapped marketing moments: a +2.5% Taco Day is small for a taco brand.
 
@@ -109,16 +111,15 @@ Forecast strong and weak dates for the rest of 2026 (`ml_strong_dates`):
 
 ![Product forecasts](images/product_forecasts.png)
 
-* **Traffic:** chain daily tickets are forecast within 3.3% WAPE over an 89-day backtest (seasonal naive: 3.9%); market-level tickets per store 4.3% vs 5.1%.
-* **Combos and platters:** 7.5% vs 10.4%. The model follows assortment changes (Party Combo: 11% vs 83%).
-* **Single menu items:** the recent weekday average remains better (7.9% vs 10.0%). It is kept in the selection and re-evaluated every day.
-* **Next 95 days:** 2.21M tickets and $31.1M net sales expected (P10-P90 about $30.1M-$33.4M).
+* **Traffic:** chain daily tickets are forecast within 3.3% WMAPE over an 89-day backtest (seasonal naive: 3.9%); market-level tickets per store 4.3% vs 5.1%.
+* **Products and combos: cluster-based model selection.** Eight candidate models are backtested on four rolling windows. Within each product cluster, split by menu item or bundle, the model with the lowest WMAPE forecasts every product of the group. The 43 series reach 7.5% WMAPE, against 9.4% for the previous per-product choice and 8.1% for the naive baseline. An independent earlier quarter confirms it (6.4% vs 7.1% and 7.5%), and so does a check over five model configurations: the previous method loses in all of them. Menu items improved most (9.6% to 7.2%). Bundles went the other way (7.6% to 9.7%): a few combos changed assortment, and only the per-product model choice caught it ([07](07_ml_models.md)).
+* **Next 95 days:** 2.20M tickets and $31.1M net sales expected (P10-P90 about $30.0M-$33.3M).
 
 **Business value:** daily product and combo forecasts with prediction bands feed prep and ordering (component demand follows from bundle forecasts). Market traffic forecasts feed labor scheduling.
 
 ## 7. Price sensitivity
 
-`ml_price_sensitivity` re-scores the forecast with every menu price +5%. Value items respond as expected: Party Quesadilla -0.61, Party Burrito -0.54, Chips & Queso -0.50 elasticity. Core items show no reliable response, because past price changes were chain-wide and coincided with seasonal shifts, so the data cannot separate price from season.
+`ml_price_sensitivity` re-scores the forecast with every menu price +5%. Value items respond as expected: Party Burrito -0.85, Party Quesadilla -0.47, Cheesecake Chimi -0.46 elasticity. Core items show no reliable response, because past price changes were chain-wide and coincided with seasonal shifts, so the data cannot separate price from season. The individual values also shift when the model is retrained.
 
 **Recommendation:** before the next price move, run a controlled test: raise prices in a subset of stores from each segment, keep matched control stores, and measure with the same baseline and lift tables. This turns the elasticity question into a measurement instead of a guess.
 

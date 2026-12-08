@@ -122,3 +122,7 @@ The reconciliation itself found two defects that both implementations shared or 
 2. The 2-cent rounding threshold.
 
 Both are now fixed in both implementations.
+
+## 6. Semantic layer reconciliation
+
+The metric views ([11](11_metric_views.md)) move where each KPI is defined, never its value. [`tests/validation/validate_metric_views.sql`](../tests/validation/validate_metric_views.sql) recomputes every KPI with plain SQL on the gold and ML tables and compares it with the metric view: totals, 21 months of KPIs and year-over-year change, markets, channels, product categories, data quality and forecast accuracy. **All 202 checks match.** On every publish, the `publish_metric_views` task also computes every measure and groups by every field, so a broken definition fails the job instead of a dashboard.
