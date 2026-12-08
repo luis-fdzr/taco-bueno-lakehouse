@@ -15,9 +15,10 @@ dev = [
     "pyyaml>=6.0",
 ]
 # Forecasting library (src/forecasting) and its tests; the same versions the ML notebooks install.
+# pandas < 3: statsmodels 0.14 cannot be imported with pandas 3, and Databricks serverless runs pandas 2.
 ml = [
     "numpy>=1.26",
-    "pandas>=2.2",
+    "pandas>=2.2,<3",
     "scikit-learn==1.5.2",
     "statsmodels==0.14.4",
 ]

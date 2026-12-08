@@ -21,10 +21,10 @@ DOW_PROFILE = np.array([1.0, 1.1, 1.2, 1.2, 0.9, 0.8, 0.8])   # Monday..Sunday
 def calendar(start="2025-01-01", end="2026-06-30") -> pd.DataFrame:
     days = pd.date_range(start, end, freq="D")
     return pd.DataFrame({
-        "calendar_date": days, "day_of_week": days.dayofweek.map(lambda d: (d + 1) % 7 + 1),
+        "calendar_date": days, "day_of_week": days.day_of_week.map(lambda d: (d + 1) % 7 + 1),
         "month": days.month, "week_of_year": days.isocalendar().week.to_numpy(), "day_of_month": days.day,
-        "is_weekend": days.dayofweek >= 5, "holiday_name": None, "school_period": "School in session",
-        "is_payday_window": days.day.isin([1, 2, 3, 15, 16, 17]), "is_taco_tuesday": days.dayofweek == 1,
+        "is_weekend": days.day_of_week >= 5, "holiday_name": None, "school_period": "School in session",
+        "is_payday_window": days.day.isin([1, 2, 3, 15, 16, 17]), "is_taco_tuesday": days.day_of_week == 1,
     })
 
 
@@ -34,7 +34,7 @@ def synthetic_history(products: dict, start="2025-01-01", end="2026-06-30", seed
     days = pd.date_range(start, end, freq="D")
     rows = []
     for key, (level, role) in products.items():
-        y = level * DOW_PROFILE[days.dayofweek] * rng.normal(1, 0.03, len(days))
+        y = level * DOW_PROFILE[days.day_of_week] * rng.normal(1, 0.03, len(days))
         rows.append(pd.DataFrame({"date": days, "product_key": key, "product_role": role, "y": y.round(),
                                   "avg_price": 3.0, "stores_selling": 100.0}))
     df = pd.concat(rows, ignore_index=True)
@@ -71,10 +71,10 @@ def test_rolling_folds_never_overlap_the_test_window():
 
 def test_seasonal_naive_is_the_same_weekday_average():
     hist = synthetic_history({"a": (100, "Menu item")}).assign(
-        day_of_week=lambda d: d["date"].dt.dayofweek)
+        day_of_week=lambda d: d["date"].dt.day_of_week)
     origin = pd.Timestamp("2026-06-01")
     target = pd.DataFrame({"product_key": ["a"] * 7, "date": pd.date_range(origin, periods=7)})
-    target["day_of_week"] = target["date"].dt.dayofweek
+    target["day_of_week"] = target["date"].dt.day_of_week
     pred = ms.seasonal_naive(hist, target, origin, weeks=8)
     win = hist[(hist["date"] < origin) & (hist["date"] >= origin - pd.Timedelta(weeks=8))]
     expected = win.groupby("day_of_week")["y"].mean().reindex(target["day_of_week"]).to_numpy()
@@ -85,7 +85,7 @@ def test_holt_winters_follows_a_weekly_pattern():
     hist = synthetic_history({"a": (200, "Menu item")})
     origin = pd.Timestamp("2026-06-01")
     target = pd.DataFrame({"product_key": "a", "date": pd.date_range(origin, "2026-06-30")})
-    actual = 200 * DOW_PROFILE[target["date"].dt.dayofweek]
+    actual = 200 * DOW_PROFILE[target["date"].dt.day_of_week]
     assert ms.wmape(actual, ms.holt_winters(hist, target, origin)) < 0.06
 
 
