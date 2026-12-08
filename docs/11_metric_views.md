@@ -93,15 +93,57 @@ GROUP BY ALL;
 
 Rules worth knowing:
 
-* YoY measures (`*_yoy`, `*_ly`) are computed along `month`; group by `month` to read them.
+* YoY measures (`*_yoy`, `*_ly`) are window measures computed along `month`. Group by `month` to read them, and **do not filter dates in the `WHERE` clause of that query**. Filters apply before the window is computed, so `WHERE year = 2026` removes 2025 and every YoY value comes back empty. Compute all the months, then filter in an outer query:
+
+  ```sql
+  SELECT * FROM (
+    SELECT month, MEASURE(tickets_per_store_day_yoy) AS tickets_yoy, MEASURE(days) AS days, MEASURE(days_ly) AS days_ly
+    FROM metric_store_sales
+    GROUP BY month
+  )
+  WHERE month >= '2026-01-01'
+  ORDER BY month;
+  ```
+
+  A month is comparable when it and the same month a year earlier both have 25 or more days of data (`days`, `days_ly`). January 2026 is not comparable: there are only 6 days of January 2025.
 * `metric_forecast_accuracy` mixes units, tickets per store and dollars per store, which do not add up across types. Always group or filter by `forecast_type`.
 * P10/P90 bands summed over products or markets are a conservative envelope, not the P10/P90 of the total.
 
 ## Where they are used
 
 * **AI/BI dashboard.** The KPI datasets (totals, monthly KPIs, YoY, channel mix, markets, weekday, daypart, holidays, forecast totals, backtest accuracy, segments by market, top products, quality totals) query the metric views. Analyses that are not plain KPIs keep reading their tables: event impact against the no-game control, segment profiles, strong dates, and the quality-gate history. See [`tools/dashboard/build_dashboard.py`](../tools/dashboard/build_dashboard.py).
-* **Genie.** Add the `metric_*` views to a Genie space (*Genie > New > Add data*). The display names, comments and synonyms let it answer questions such as "what was the delivery share in Tulsa last quarter?" or "which product cluster has the worst forecast error?" with the same formulas as the dashboard.
+* **Genie.** A Genie agent on the seven views answers questions in plain language with the same formulas as the dashboard; setup and test questions are in the next section.
 * **SQL and notebooks.** The [`business_insights.sql`](../src/analysis/business_insights.sql) forecast-accuracy query now reads `metric_forecast_accuracy`.
+
+## Using them in Genie
+
+1. Open *Genie Agents > New*. Choose **Connect sources manually** instead of describing the agent, so that it uses exactly these views and not the tables underneath them. Select:
+   * catalog `workspace`;
+   * schema `dev_<user>_taco_bueno` (`taco_bueno` in prod);
+   * the seven `metric_*` views;
+   * the SQL warehouse.
+2. Paste these rules into the agent's instructions. Add a line such as `Answer in Spanish.` to set the answer language:
+
+   ```
+   - For year-over-year measures (names ending in _yoy or _ly), always GROUP BY month over all months first, and filter the months you want in an outer query. Never filter dates in the WHERE clause of that query, because the prior year would disappear.
+   - Net sales means sales after discounts and before tax.
+   - Channel shares (drive-thru, in-store, delivery) already use only new-POS days.
+   - In metric_forecast_accuracy always group or filter by forecast_type.
+   ```
+
+3. Ask questions. Under each answer, *Show code* should show SQL that reads a `metric_*` view through `MEASURE()`. Expected answers in the dev schema after the December 2026 runs:
+
+| Question | Expected answer |
+|---|---|
+| What are total net sales, tickets and average ticket? | $181,707,415 · 13,788,668 tickets · $13.18 |
+| Which market has the highest net sales per store-day? | Tulsa, $3,802 ($3,749 on new-POS days only); Dallas-Fort Worth is last, $2,509 ($2,469) |
+| Average ticket by channel on the new POS | Delivery & digital $22.79 · In-store $13.12 · Drive-thru $12.54 |
+| Year-over-year change in tickets per store-day by month in 2026 | Mar -4.5% · Apr -5.0% · May -6.3% · Jun -6.0% · Jul -8.7% · Aug -6.1% · Sep -8.7% |
+| Expected net sales for December 2026 | $10.61M (P10-P90 $10.26M-$11.38M) |
+| Forecast WMAPE by forecast type vs the seasonal naive | products 7.5% vs 8.1% · tickets per store 4.3% vs 5.0% · net sales per store 4.3% vs 4.5% |
+| Which store segment has the highest delivery share? | Mid-volume · delivery-heavy, low drive-thru: 19.0% |
+
+When an answer differs, its SQL usually shows why. An empty year-over-year result means the dates were filtered in the `WHERE` clause. A market figure that does not match depends on whether the query kept only `pos_system = 'New'`.
 
 ## Validation
 
