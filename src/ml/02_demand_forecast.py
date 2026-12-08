@@ -2,51 +2,62 @@
 # MAGIC %md
 # MAGIC # Demand forecasts: products, combos, market traffic and strong dates
 # MAGIC
-# MAGIC Two global gradient-boosting models (scikit-learn `HistGradientBoostingRegressor`):
-# MAGIC
-# MAGIC 1. **Product & combo demand**: daily units sold at menu price per product, chain level. One model
-# MAGIC    across the top menu items and the bundles (combos, platters, boxes), with the product as a
-# MAGIC    categorical feature. Per series, a validation window picks the model, the seasonal-naive
-# MAGIC    baseline or their 50/50 blend; a +5% price scenario gives each product's price sensitivity.
-# MAGIC 2. **Market traffic**: daily tickets and net sales per store, by market (DFW, OKC, Tulsa, Houston...).
+# MAGIC 1. **Product & combo demand: cluster-based model selection.** Daily units sold at menu price per
+# MAGIC    product, chain level, for the top menu items and the bundles (combos, platters, boxes). A library of
+# MAGIC    candidate models (seasonal naive, Holt-Winters, a global and a per-cluster gradient-boosting model,
+# MAGIC    and blends) is backtested on several rolling forecast origins. For each **selection group** (the
+# MAGIC    product's demand-pattern cluster from `ml_product_segments`, split by menu item / bundle) the
+# MAGIC    candidate with the lowest pooled **WMAPE** becomes the champion that forecasts every series of the
+# MAGIC    group. A +5% price scenario on the gradient-boosting model gives each product's price sensitivity.
+# MAGIC 2. **Market traffic**: daily tickets and net sales per store, by market (DFW, OKC, Tulsa, Houston...),
+# MAGIC    one gradient-boosting model per target.
 # MAGIC
 # MAGIC Features known in advance for every future day: weekday, month, holidays and retail moments,
 # MAGIC school period, pay-day window, Taco Tuesday, **sports exposure** (share of stores with a regional
 # MAGIC NFL / college football / NBA / MLB / NHL / MLS game, local-venue games, postseason, national
 # MAGIC marquee events), menu price, active stores and POS migration.
 # MAGIC
-# MAGIC Evaluation: backtest from `backtest_start` to the last day with data, against a seasonal-naive
-# MAGIC baseline (weekday average of the 8 weeks before the cutoff). Prediction bands come from the
-# MAGIC backtest residuals of each series. Then both models are refit on all data and forecast
+# MAGIC Evaluation: the champions used in the backtest are chosen on selection windows that end before
+# MAGIC `backtest_start`, so the backtest (`backtest_start` to the last day with data) is out of sample. It
+# MAGIC also scores the previous method (per-series choice on one validation window) and other selection
+# MAGIC levels, so every run shows whether the cluster-based choice still wins. The production champions
+# MAGIC use the same procedure moved forward to the last day; models are refit on all data and forecast
 # MAGIC `horizon_days` ahead. Strong (and weak) dates are days whose expected traffic deviates from the
 # MAGIC same-weekday baseline of the surrounding weeks.
 # MAGIC
 # MAGIC Outputs: `ml_demand_forecast`, `ml_market_forecast`, `ml_strong_dates`, `ml_forecast_backtest`,
-# MAGIC `ml_forecast_metrics`, `ml_feature_importance`, `ml_price_sensitivity`; models `product_demand_forecaster` and
-# MAGIC `market_traffic_forecaster` in Unity Catalog.
+# MAGIC `ml_forecast_metrics`, `ml_model_leaderboard`, `ml_model_selection_strategies`, `ml_feature_importance`,
+# MAGIC `ml_price_sensitivity`; models `product_demand_forecaster` and `market_traffic_forecaster` in Unity Catalog.
+# MAGIC The model library lives in `src/forecasting` (unit-tested in CI).
 
 # COMMAND ----------
 
-# MAGIC %pip install -q "scikit-learn==1.5.2"
+# MAGIC %pip install -q "scikit-learn==1.5.2" "statsmodels==0.14.4"
 # MAGIC %restart_python
 
 # COMMAND ----------
 
+import os
+import sys
 from datetime import datetime, timezone
 
 import mlflow
 import numpy as np
 import pandas as pd
 from mlflow.models import infer_signature
-from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.inspection import permutation_importance
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import FunctionTransformer
+
+sys.path.insert(0, os.path.abspath(".."))   # the notebook runs from src/ml; src/ holds the forecasting package
+from forecasting import features as fe  # noqa: E402
+from forecasting import model_selection as ms  # noqa: E402
 
 dbutils.widgets.text("catalog", "workspace")
 dbutils.widgets.text("schema", "taco_bueno")
 dbutils.widgets.text("horizon_days", "95")
-dbutils.widgets.text("backtest_start", "2026-07-01")
+dbutils.widgets.text("backtest_start", "auto")          # auto = the last 89 days with data
+dbutils.widgets.text("n_folds", "4")
+dbutils.widgets.dropdown("selection_level", "cluster_role", list(ms.SELECTION_LEVELS))
 dbutils.widgets.text("top_menu_items", "25")
 dbutils.widgets.text("min_bundle_units_180d", "15000")
 dbutils.widgets.text("strong_date_threshold", "0.07")
@@ -54,11 +65,11 @@ dbutils.widgets.text("strong_date_threshold", "0.07")
 catalog, schema = dbutils.widgets.get("catalog"), dbutils.widgets.get("schema")
 fq = f"{catalog}.{schema}"
 HORIZON = int(dbutils.widgets.get("horizon_days"))
-BACKTEST_START = pd.Timestamp(dbutils.widgets.get("backtest_start"))
+N_FOLDS = int(dbutils.widgets.get("n_folds"))
+LEVEL = dbutils.widgets.get("selection_level")
 TOP_ITEMS = int(dbutils.widgets.get("top_menu_items"))
 MIN_BUNDLE_UNITS = float(dbutils.widgets.get("min_bundle_units_180d"))
 STRONG = float(dbutils.widgets.get("strong_date_threshold"))
-ORIGIN = pd.Timestamp("2025-01-01")
 created_at = datetime.now(timezone.utc)
 
 mlflow.set_registry_uri("databricks-uc")
@@ -74,9 +85,7 @@ def save(df: pd.DataFrame, name: str) -> None:
     spark.createDataFrame(df).write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{fq}.{name}")
 
 
-def wape(actual, pred) -> float:
-    actual, pred = np.asarray(actual, float), np.asarray(pred, float)
-    return float(np.abs(actual - pred).sum() / max(np.abs(actual).sum(), 1e-9))
+wape = ms.wmape   # WAPE = WMAPE: sum(|actual - forecast|) / sum(|actual|)
 
 # COMMAND ----------
 
@@ -115,60 +124,29 @@ sports_mkt = spark.sql(f"""
   SELECT x.*, s.n AS stores_with_location FROM x JOIN stores s USING (market)
 """).toPandas()
 sports_mkt["event_date"] = pd.to_datetime(sports_mkt["event_date"])
-SPORT_COLS = ["nfl", "ncaaf", "nba", "baseball", "nhl", "mls", "local_venue", "postseason"]
-
-def sports_shares(df: pd.DataFrame, keys: list) -> pd.DataFrame:
-    g = df.groupby(keys)[SPORT_COLS + ["stores_with_location"]].sum()
-    out = g[SPORT_COLS].div(g["stores_with_location"], axis=0).add_prefix("share_")
-    out["marquee"] = df.groupby(keys)["marquee"].max()
-    return out.reset_index()
-
-sports_chain = sports_shares(sports_mkt, ["event_date"])
-sports_market = sports_shares(sports_mkt, ["event_date", "market"])
-SPORT_FEATURES = [f"share_{c}" for c in SPORT_COLS] + ["marquee"]
+sports_chain = fe.sports_shares(sports_mkt, ["event_date"])
+sports_market = fe.sports_shares(sports_mkt, ["event_date", "market"])
+SPORT_FEATURES = fe.SPORT_FEATURES
 
 complete_days = set(pd.to_datetime(spark.sql(
     f"SELECT business_date FROM {fq}.mv_data_quality_daily WHERE day_status = 'Complete'").toPandas()["business_date"]))
 LAST_DAY = max(complete_days)
 FUTURE = pd.date_range(LAST_DAY + pd.Timedelta(days=1), periods=HORIZON, freq="D")
-print(f"Last complete day: {LAST_DAY.date()}, forecasting {FUTURE[0].date()} -> {FUTURE[-1].date()}")
+backtest_start = dbutils.widgets.get("backtest_start").strip().lower()
+BACKTEST_START = LAST_DAY - pd.Timedelta(days=88) if backtest_start in ("", "auto") else pd.Timestamp(backtest_start)
+print(f"Last complete day: {LAST_DAY.date()}, backtest {BACKTEST_START.date()} -> {LAST_DAY.date()}, "
+      f"forecasting {FUTURE[0].date()} -> {FUTURE[-1].date()}")
 
 
 def add_calendar(df: pd.DataFrame, date_col: str = "date") -> pd.DataFrame:
-    out = df.merge(cal, left_on=date_col, right_on="calendar_date", how="left").drop(columns="calendar_date")
-    out["holiday"] = out["holiday_name"].fillna("None").astype(str)
-    out["school_period"] = out["school_period"].fillna("Unknown").astype(str)
-    out["trend_days"] = (out[date_col] - ORIGIN).dt.days
-    for c in ["is_weekend", "is_payday_window", "is_taco_tuesday"]:
-        out[c] = out[c].astype(int)
-    return out.drop(columns="holiday_name")
+    return fe.add_calendar(df, cal, date_col)
 
 
-CAL_FEATURES = ["day_of_week", "month", "week_of_year", "day_of_month", "is_weekend", "holiday", "school_period",
-                "is_payday_window", "is_taco_tuesday", "trend_days"]
-
-
-def categorizer(levels: dict) -> FunctionTransformer:
-    """Text columns -> pandas categoricals with fixed levels, inside the model pipeline.
-
-    Keeping this step in the pipeline lets the logged model take plain strings,
-    which MLflow can describe in a signature (required by Unity Catalog).
-    """
-    def to_categories(X):
-        X = X.copy()
-        for col, cats in levels.items():
-            X[col] = pd.Categorical(X[col].astype(str), categories=cats)
-        return X
-    return FunctionTransformer(to_categories, validate=False)
-
-
-def hgb(**kw) -> HistGradientBoostingRegressor:
-    return HistGradientBoostingRegressor(learning_rate=0.05, max_leaf_nodes=31, l2_regularization=1.0,
-                                         categorical_features="from_dtype", random_state=42, **kw)
+CAL_FEATURES = fe.CAL_FEATURES
 
 # COMMAND ----------
 
-# MAGIC %md ## 2. Product & combo demand model
+# MAGIC %md ## 2. Product & combo demand: cluster-based model selection
 
 # COMMAND ----------
 
@@ -199,121 +177,34 @@ prod = prod[prod.product_key.isin(SERIES)].copy()
 meta = prod.sort_values("date").groupby("product_key")[["product_name", "category", "product_role"]].last()
 print(f"{len(items)} menu items + {len(bundles)} bundles")
 
+# Demand-pattern clusters from 01_store_segmentation (retrained weekly). Before the first segmentation
+# run every series is 'Unclustered', which makes the selection a single global choice.
+try:
+    clusters = spark.sql(f"SELECT product_key, segment_name FROM {fq}.ml_product_segments").toPandas() \
+        .set_index("product_key")["segment_name"]
+except Exception as e:
+    print(f"Product clusters not available yet ({type(e).__name__}); all series are '{ms.UNCLUSTERED}'.")
+    clusters = pd.Series(dtype=str)
+print(pd.Series(SERIES).map(clusters).fillna(ms.UNCLUSTERED).value_counts().to_string())
+
 day_ctx = spark.sql(f"""
   SELECT business_date AS date, count(*) AS stores_reporting, avg(CASE WHEN pos_system = 'New' THEN 1.0 ELSE 0 END) AS new_pos_share
   FROM {fq}.mv_daily_store_sales GROUP BY business_date
 """).toPandas()
 day_ctx["date"] = pd.to_datetime(day_ctx["date"])
 
-def product_frame(base: pd.DataFrame) -> pd.DataFrame:
-    df = base.merge(day_ctx, on="date", how="left")
-    df = df.merge(sports_chain.rename(columns={"event_date": "date"}), on="date", how="left")
-    df[SPORT_FEATURES] = df[SPORT_FEATURES].fillna(0.0)
-    df = add_calendar(df)
-    df["product"] = df["product_key"].astype(str)
-    df["log_price"] = np.log(df["avg_price"].clip(lower=0.01))
-    return df
-
-# Price and assortment (stores selling) are commercial decisions known in advance, so the
-# forecast is conditional on them: the backtest uses the actual price list and assortment,
-# the future forecast the current ones, and scenarios change them (see price sensitivity).
-P_FEATURES = (["product", "log_price", "price_index", "stores_selling", "level", "level_lag", "dow_level_lag",
-               "stores_reporting", "new_pos_share"] + CAL_FEATURES + SPORT_FEATURES)
-
-LAG_DAYS = 98   # >= the 95-day horizon, so the feature exists the same way in training, backtest and future
-
-
-def lag_levels(df: pd.DataFrame, until: pd.Timestamp) -> pd.DataFrame:
-    """Recent level of each product, observed LAG_DAYS before the target date.
-
-    level_lag:     mean log units over 28 days ending LAG_DAYS before the date
-    dow_level_lag: mean log units of the same weekday over 8 weeks ending LAG_DAYS before the date
-    Missing export days stay missing (they are not zeros).
-    """
-    out = []
-    days = pd.date_range(df.date.min(), until, freq="D")
-    for key, g in df.groupby("product_key"):
-        s = np.log1p(g.set_index("date")["y"]).reindex(days)
-        lvl = s.rolling("28D", min_periods=7).mean().shift(LAG_DAYS)
-        frame = pd.DataFrame({"date": days, "product_key": key, "level_lag": lvl.values})
-        dow = pd.Series(s.values, index=days)
-        frame["dow_level_lag"] = (dow.groupby(dow.index.dayofweek)
-                                  .transform(lambda x: x.rolling(8, min_periods=3).mean().shift(LAG_DAYS // 7)).values)
-        out.append(frame)
-    return pd.concat(out, ignore_index=True)
-
-def fit_products(train: pd.DataFrame):
-    stats = train.groupby("product_key").agg(level=("y", lambda s: np.log1p(s).mean()),
-                                             median_price=("avg_price", "median"))
-    def prep(df):
-        df = df.drop(columns=["level", "median_price"], errors="ignore").merge(stats, left_on="product_key", right_index=True, how="left")
-        df["price_index"] = df["avg_price"] / df["median_price"]
-        return df
-    levels = {"product": SERIES, "holiday": ["None"] + HOLIDAYS, "school_period": SCHOOL + ["Unknown"]}
-    model = make_pipeline(categorizer(levels), hgb(max_iter=600, min_samples_leaf=20))
-    tr = prep(train)
-    model.fit(tr[P_FEATURES], np.log1p(tr["y"]))
-    return model, prep
-
-
-def seasonal_naive(df: pd.DataFrame, origin: pd.Timestamp, weeks: int = 8) -> pd.DataFrame:
-    """Weekday average of the `weeks` weeks before the forecast origin."""
-    win = df[(df.date < origin) & (df.date >= origin - pd.Timedelta(weeks=weeks))]
-    return win.groupby(["product_key", "day_of_week"])["y"].mean().rename("baseline").reset_index()
-
-
-METHODS = ["model", "baseline", "blend"]
-
-def predict_window(train_df: pd.DataFrame, target_df: pd.DataFrame, origin: pd.Timestamp):
-    model, prep = fit_products(train_df)
-    out = prep(target_df)
-    out["model"] = np.clip(np.expm1(model.predict(out[P_FEATURES])), 0, None)
-    out = out.merge(seasonal_naive(train_df, origin), on=["product_key", "day_of_week"], how="left")
-    out["baseline"] = out["baseline"].fillna(out["model"])
-    out["blend"] = 0.5 * out["model"] + 0.5 * out["baseline"]
-    return model, prep, out
-
-hist = product_frame(prod)
-LAGS = lag_levels(hist, LAST_DAY + pd.Timedelta(days=HORIZON))
+hist = fe.product_frame(prod, cal, day_ctx, sports_chain)
+LAGS = fe.lag_levels(hist, LAST_DAY + pd.Timedelta(days=HORIZON))
 hist = hist.merge(LAGS, on=["date", "product_key"], how="left")
 
-# a) Validation window (3 months before the backtest) chooses the method per series.
-VAL_START = BACKTEST_START - pd.DateOffset(months=3)
-_, _, val = predict_window(hist[hist.date < VAL_START],
-                           hist[(hist.date >= VAL_START) & (hist.date < BACKTEST_START)], VAL_START)
-choice = (val.groupby("product_key")
-          .apply(lambda g: min(METHODS, key=lambda m: wape(g.y, g[m])), include_groups=False).rename("method"))
-
-# b) Backtest on the following window with the methods chosen before it.
-model, prep, te = predict_window(hist[hist.date < BACKTEST_START], hist[hist.date >= BACKTEST_START], BACKTEST_START)
-te = te.merge(choice, left_on="product_key", right_index=True, how="left")
-te["method"] = te["method"].fillna("blend")
-te["forecast"] = np.select([te.method == m for m in METHODS], [te[m] for m in METHODS])
-
-p_metrics = te.groupby("product_key").apply(lambda g: pd.Series({
-    "method": g["method"].iloc[0],
-    "wape_selected": wape(g.y, g.forecast), "wape_model": wape(g.y, g.model), "wape_baseline": wape(g.y, g.baseline),
-    "wape_blend": wape(g.y, g.blend), "bias_selected": float(g.forecast.sum() / g.y.sum() - 1), "days": len(g),
-    "actual_units": float(g.y.sum())}), include_groups=False).reset_index()
-p_metrics = p_metrics.merge(meta, left_on="product_key", right_index=True)
-p_overall = {f"wape_{m}": wape(te.y, te[m]) for m in METHODS} | {
-    "wape_selected": wape(te.y, te.forecast), "bias_selected": float(te.forecast.sum() / te.y.sum() - 1)}
-print("Products backtest:", {k: round(v, 4) for k, v in p_overall.items()})
-print("Methods chosen:", choice.value_counts().to_dict())
-
-# Residual bands (log space) per product from the backtest of the selected method
-te["log_resid"] = np.log1p(te["y"]) - np.log1p(te["forecast"])
-bands = te.groupby("product_key")["log_resid"].quantile([0.1, 0.9]).unstack().rename(columns={0.1: "q10", 0.9: "q90"})
-
-imp = permutation_importance(model, te[P_FEATURES], np.log1p(te["y"]), n_repeats=5, random_state=42)
-p_importance = pd.DataFrame({"model": "product_demand", "feature": P_FEATURES, "importance": imp.importances_mean})
-
-# c) Refit on all history and forecast with the current price list and assortment.
-model_all, prep_all = fit_products(hist)
+# Price and assortment (stores selling) are commercial decisions known in advance, so the forecast
+# is conditional on them: backtests use the actual price list and assortment, the future forecast
+# the current ones, and scenarios change them (see price sensitivity).
 recent14 = hist[hist.date > LAST_DAY - pd.Timedelta(days=14)]
 last_price = recent14.groupby("product_key")["avg_price"].mean()
 last_stores = recent14.groupby("product_key")["stores_selling"].median()
 last_ctx = day_ctx[day_ctx.date > LAST_DAY - pd.Timedelta(days=14)][["stores_reporting", "new_pos_share"]].median()
+
 
 def future_frame(price_factor: float = 1.0) -> pd.DataFrame:
     f = pd.MultiIndex.from_product([FUTURE, SERIES], names=["date", "product_key"]).to_frame(index=False)
@@ -325,38 +216,64 @@ def future_frame(price_factor: float = 1.0) -> pd.DataFrame:
     f = add_calendar(f)
     f["product"] = f["product_key"].astype(str)
     f["log_price"] = np.log(f["avg_price"].clip(lower=0.01))
-    f = f.merge(LAGS, on=["date", "product_key"], how="left")
-    return prep_all(f)
+    return f.merge(LAGS, on=["date", "product_key"], how="left")
 
-fut = future_frame()
-fut["model"] = np.clip(np.expm1(model_all.predict(fut[P_FEATURES])), 0, None)
-fut = fut.merge(seasonal_naive(hist, LAST_DAY + pd.Timedelta(days=1)), on=["product_key", "day_of_week"], how="left")
-fut["baseline"] = fut["baseline"].fillna(fut["model"])
-fut["blend"] = 0.5 * fut["model"] + 0.5 * fut["baseline"]
-fut = fut.merge(choice, left_on="product_key", right_index=True, how="left")
-fut["method"] = fut["method"].fillna("blend")
-fut["units_forecast"] = np.select([fut.method == m for m in METHODS], [fut[m] for m in METHODS])
-fut = fut.merge(bands, left_on="product_key", right_index=True, how="left")
-log_fc = np.log1p(fut["units_forecast"])
-fut["units_lower"] = np.clip(np.expm1(log_fc + fut["q10"].fillna(-0.15)), 0, None)
-fut["units_upper"] = np.clip(np.expm1(log_fc + fut["q90"].fillna(0.15)), 0, None)
 
-# d) Price sensitivity: same horizon with every menu price 5% higher (model component).
+result = ms.select_and_forecast(hist, future_frame(), clusters, HOLIDAYS, SCHOOL, BACKTEST_START, LAST_DAY,
+                                n_folds=N_FOLDS, level=LEVEL)
+strategies, champions, fut = result["strategies"], result["champions"], result["future"]
+groups = result["groups"]
+print(strategies[["strategy", "wmape", "bias", "models_used"]].to_string(index=False))
+print("Production champions:", champions.groupby(groups).first().to_dict())
+
+# Backtest of the champions chosen before the test window (out of sample), with the reference methods.
+bt = result["backtest_rows"].rename(columns={"candidate": "method"})
+bt["selection_group"] = bt["product_key"].map(groups)
+p_metrics = bt.groupby("product_key").apply(lambda g: pd.Series({
+    "method": g["method"].iloc[0], "selection_group": g["selection_group"].iloc[0],
+    "wape_selected": wape(g.y, g.forecast), "wape_model": wape(g.y, g.global_gbm),
+    "wape_baseline": wape(g.y, g.seasonal_naive_8w), "wape_blend": wape(g.y, g.blend_gbm_naive),
+    "bias_selected": float(g.forecast.sum() / g.y.sum() - 1), "days": len(g),
+    "actual_units": float(g.y.sum())}), include_groups=False).reset_index()
+p_metrics = p_metrics.merge(meta, left_on="product_key", right_index=True)
+p_metrics["cluster_name"] = p_metrics["product_key"].map(clusters).fillna(ms.UNCLUSTERED)
+p_overall = {f"wmape_{r.strategy}": r.wmape for r in strategies.itertuples()} | {
+    "wmape_selected": wape(bt.y, bt.forecast), "bias_selected": float(bt.forecast.sum() / bt.y.sum() - 1)}
+print("Products backtest:", {k: round(v, 4) for k, v in p_overall.items()})
+
+# What drives the gradient-boosting model (permutation importance on the backtest window).
+bt_model, bt_prep = ms.fit_gbm(hist[hist.date < BACKTEST_START], SERIES, HOLIDAYS, SCHOOL)
+te_rows = bt_prep(hist[hist.date >= BACKTEST_START])
+imp = permutation_importance(bt_model, te_rows[fe.PRODUCT_FEATURES], np.log1p(te_rows["y"]), n_repeats=5, random_state=42)
+p_importance = pd.DataFrame({"model": "product_demand", "feature": fe.PRODUCT_FEATURES, "importance": imp.importances_mean})
+
+# Price sensitivity: same horizon with every menu price 5% higher (gradient-boosting model, the
+# candidate that sees prices).
+model_all, prep_all = result["models"]["global_gbm"], result["models"]["global_gbm_prep"]
 plus5 = future_frame(1.05)
-plus5["model_plus5"] = np.expm1(model_all.predict(plus5[P_FEATURES]))
-sens = (fut[["product_key", "model"]].assign(model_plus5=plus5["model_plus5"].values)
+plus5_units = np.expm1(model_all.predict(prep_all(plus5)[fe.PRODUCT_FEATURES]))
+sens = (fut[["product_key"]].assign(model=fut["global_gbm"].to_numpy(), model_plus5=plus5_units)
         .groupby("product_key")[["model", "model_plus5"]].sum())
 sens["units_change_pct"] = sens["model_plus5"] / sens["model"] - 1
 sens["implied_elasticity"] = sens["units_change_pct"] / 0.05
 sens = sens.join(meta).join(last_price.rename("current_price")).reset_index()
 
+leaderboard = (result["leaderboard"]
+               .rename(columns={"abs_err": "abs_error_units", "actual": "actual_units", "forecast": "forecast_units",
+                                "rows": "observations", "rank": "rank_in_group"})
+               .assign(description=lambda d: d["candidate"].map(ms.CANDIDATE_DESCRIPTIONS), selection_level=LEVEL))
+strategies = strategies.rename(columns={"rows": "observations"})
 with mlflow.start_run(run_name="product_demand_forecaster") as run:
     mlflow.log_params({"series": len(SERIES), "menu_items": len(items), "bundles": len(bundles), "target": "priced_units",
-                       "backtest_start": str(BACKTEST_START.date()), "validation_start": str(VAL_START.date()),
-                       "horizon_days": HORIZON})
+                       "backtest_start": str(BACKTEST_START.date()), "horizon_days": HORIZON, "n_folds": N_FOLDS,
+                       "selection_level": LEVEL, "candidates": ",".join(ms.CANDIDATES),
+                       "selection_folds": "; ".join(f"{f.name}: {f.origin.date()}..{f.end.date()}" for f in result["folds"])})
     mlflow.log_metrics(p_overall)
-    mlflow.log_dict(choice.to_dict(), "method_by_series.json")
-    sig_X = fut[P_FEATURES].head(50)
+    mlflow.log_dict(champions.to_dict(), "champion_by_series.json")
+    mlflow.log_dict(champions.groupby(groups).first().to_dict(), "champion_by_group.json")
+    mlflow.log_text(leaderboard.to_csv(index=False), "leaderboard.csv")
+    mlflow.log_text(strategies.to_csv(index=False), "selection_strategies.csv")
+    sig_X = prep_all(future_frame())[fe.PRODUCT_FEATURES].head(50)
     info = mlflow.sklearn.log_model(model_all, "model", input_example=sig_X.head(3),
                                     signature=infer_signature(sig_X, model_all.predict(sig_X)))
     try:
@@ -394,7 +311,7 @@ mhist = market_frame(mkt)
 
 def fit_market(train, target):
     levels = {"market_cat": MARKETS, "holiday": ["None"] + HOLIDAYS, "school_period": SCHOOL + ["Unknown"]}
-    m = make_pipeline(categorizer(levels), hgb(max_iter=500, min_samples_leaf=10))
+    m = make_pipeline(fe.categorizer(levels), fe.hgb(max_iter=500, min_samples_leaf=10))
     return m.fit(train[M_FEATURES], np.log1p(train[target]))
 
 mtrain, mtest = mhist[mhist.date < BACKTEST_START].copy(), mhist[mhist.date >= BACKTEST_START].copy()
@@ -516,8 +433,11 @@ strong["created_at"] = created_at
 chain_flags = strong[(strong.scope == "Chain") & (strong.source == "forecast")][["date", "classification", "drivers"]]
 out = fut.merge(chain_flags, on="date", how="left").merge(meta, left_on="product_key", right_index=True, how="left")
 out = out.rename(columns={"date": "forecast_date", "classification": "date_classification", "drivers": "date_drivers"})
-save(out[["forecast_date", "product_key", "product_name", "category", "product_role", "method", "units_forecast",
-          "units_lower", "units_upper", "avg_price", "stores_selling", "date_classification", "date_drivers"]]
+out["selection_group"] = out["product_key"].map(groups)
+out["cluster_name"] = out["product_key"].map(clusters).fillna(ms.UNCLUSTERED)
+save(out[["forecast_date", "product_key", "product_name", "category", "product_role", "cluster_name", "selection_group",
+          "method", "units_forecast", "units_lower", "units_upper", "avg_price", "stores_selling", "date_classification",
+          "date_drivers"]]
      .assign(mlflow_run_id=product_run, created_at=created_at), "ml_demand_forecast")
 
 save(mfut[["date", "market", "stores", "tickets_forecast", "tickets_lower", "tickets_upper", "net_sales_forecast",
@@ -527,23 +447,32 @@ save(mfut[["date", "market", "stores", "tickets_forecast", "tickets_lower", "tic
 save(strong, "ml_strong_dates")
 
 backtest = pd.concat([
-    te[["date", "product_key", "y", "forecast", "baseline"]].rename(columns={"product_key": "series_key", "y": "actual"})
+    bt[["date", "product_key", "y", "forecast", "seasonal_naive_8w", "method", "selection_group"]]
+      .rename(columns={"product_key": "series_key", "y": "actual", "seasonal_naive_8w": "baseline"})
       .assign(series_type="product_units"),
     *[mtest[["date", "market", t, f"{t}_fc", f"{t}_base"]].rename(columns={"market": "series_key", t: "actual",
-       f"{t}_fc": "forecast", f"{t}_base": "baseline"}).assign(series_type=t) for t in ["tickets_per_store", "net_sales_per_store"]],
+       f"{t}_fc": "forecast", f"{t}_base": "baseline"}).assign(series_type=t, method="market_gbm", selection_group=None)
+      for t in ["tickets_per_store", "net_sales_per_store"]],
 ], ignore_index=True)
 save(backtest.assign(created_at=created_at), "ml_forecast_backtest")
 
 metrics = pd.concat([
     p_metrics.rename(columns={"product_key": "series_key", "bias_selected": "bias_model"}).assign(series_type="product_units")
-      [["series_type", "series_key", "product_name", "category", "product_role", "method", "wape_selected", "wape_model",
-        "wape_baseline", "wape_blend", "bias_model", "days"]],
-    m_metrics.assign(product_name=None, category=None, product_role=None, method="model",
-                     wape_selected=m_metrics["wape_model"], wape_blend=np.nan),
+      [["series_type", "series_key", "product_name", "category", "product_role", "cluster_name", "selection_group", "method",
+        "wape_selected", "wape_model", "wape_baseline", "wape_blend", "bias_model", "days"]],
+    m_metrics.assign(product_name=None, category=None, product_role=None, cluster_name=None, selection_group=None,
+                     method="market_gbm", wape_selected=m_metrics["wape_model"], wape_blend=np.nan),
 ], ignore_index=True)
 save(metrics.assign(backtest_start=str(BACKTEST_START.date()), created_at=created_at), "ml_forecast_metrics")
+
+save(leaderboard.assign(backtest_start=str(BACKTEST_START.date()), mlflow_run_id=product_run, created_at=created_at),
+     "ml_model_leaderboard")
+save(strategies.assign(selected=strategies["strategy"] == LEVEL, backtest_start=str(BACKTEST_START.date()),
+                       backtest_end=str(LAST_DAY.date()), mlflow_run_id=product_run, created_at=created_at),
+     "ml_model_selection_strategies")
 save(pd.concat([p_importance, *m_importance], ignore_index=True).assign(created_at=created_at), "ml_feature_importance")
 save(sens.assign(mlflow_run_id=product_run, created_at=created_at), "ml_price_sensitivity")
 
+display(strategies)
 display(strong[(strong.scope == "Chain") & (strong.source == "forecast") & (strong.classification != "Normal")]
         .sort_values("tickets_uplift", ascending=False))

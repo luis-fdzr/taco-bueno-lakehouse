@@ -295,6 +295,28 @@ def chart_product_forecasts(sql: Sql, out: Path):
     save(fig, out, "product_forecasts.png")
 
 
+def chart_model_selection(sql: Sql, out: Path):
+    s = sql.df("""SELECT strategy, wmape, wmape_menu_item, wmape_bundle, CAST(selected AS INT) AS selected,
+                         backtest_start, backtest_end
+                  FROM ml_model_selection_strategies""")
+    labels = {"cluster_role": "Per cluster x product role (in use)", "cluster": "Per demand-pattern cluster",
+              "global": "One model for all series", "series": "Per series, best of all candidates",
+              "baseline": "Seasonal naive for every series", "previous": "Previous method (per series, one window)"}
+    s = s.assign(label=s.strategy.map(labels)).sort_values("wmape", ascending=False).reset_index(drop=True)
+    colors = [S1 if sel else (NEG if st == "previous" else MUTED) for st, sel in zip(s.strategy, s.selected)]
+    fig, ax = plt.subplots(figsize=(10, 3.8))
+    ax.barh(s.label, s.wmape, color=colors, height=0.6)
+    for i, r in s.iterrows():
+        ax.annotate(f"{r.wmape:.1%}   menu items {r.wmape_menu_item:.1%} · bundles {r.wmape_bundle:.1%}", (r.wmape, i),
+                    xytext=(5, 0), textcoords="offset points", va="center", fontsize=8.5, color=INK2)
+    ax.set_xlim(0, s.wmape.max() * 1.75)
+    ax.xaxis.set_major_formatter(mticker.PercentFormatter(1.0, decimals=0))
+    ax.set_title(f"Products and combos: backtest WMAPE by way of choosing the model "
+                 f"({pd.Timestamp(s.backtest_start[0]):%b %d} - {pd.Timestamp(s.backtest_end[0]):%b %d, %Y}; lower is better)")
+    ax.grid(axis="y", visible=False)
+    save(fig, out, "model_selection.png")
+
+
 def cli_json(*args: str):
     return json.loads(subprocess.run(["databricks", *args, "-o", "json"], capture_output=True, text=True,
                                      check=True).stdout)
@@ -320,7 +342,8 @@ def main():
     style()
     sql = Sql(host, warehouse, args.catalog, args.schema, args.profile)
     for fn in [chart_kpi_yoy, chart_weekday_daypart, chart_market_channels, chart_holiday_lift, chart_event_lift,
-               chart_price_waves, chart_backtest, chart_strong_dates, chart_segments, chart_product_forecasts]:
+               chart_price_waves, chart_backtest, chart_strong_dates, chart_segments, chart_product_forecasts,
+               chart_model_selection]:
         fn(sql, out)
 
 
