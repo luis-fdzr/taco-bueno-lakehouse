@@ -1,0 +1,101 @@
+version: 1.1
+comment: >-
+  Ticket-level KPIs (silver table mv_tickets, one row per check) sliced by channel, daypart, POS system and
+  tender type: tickets, net sales, average ticket, basket size, discounts and order duration. Channel is
+  comparable across stores only on the new POS (the legacy POS did not record delivery separately).
+source: ${catalog}.${schema}.mv_tickets
+joins:
+  - name: store
+    source: ${catalog}.${schema}.mv_dim_store
+    using: [store_id]
+fields:
+  - name: business_date
+    expr: business_date
+    display_name: Business date
+    format: {type: date, date_format: year_month_day, leading_zeros: true}
+  - name: month
+    expr: DATE_TRUNC('MONTH', business_date)
+    display_name: Month
+    format: {type: date, date_format: locale_short_month, leading_zeros: false}
+  - name: weekday
+    expr: DATE_FORMAT(business_date, 'EEEE')
+    display_name: Weekday
+  - name: day_type
+    expr: CASE WHEN DAYOFWEEK(business_date) IN (1, 7) THEN 'Weekend' ELSE 'Weekday' END
+    display_name: Weekday or weekend
+  - name: market
+    expr: COALESCE(store.market, 'Unknown')
+    display_name: Market
+    synonyms: ['metro', 'region']
+  - name: store_id
+    expr: store_id
+    display_name: Store
+  - name: channel
+    expr: channel_group
+    display_name: Channel
+    comment: Drive-thru, In-store or Delivery & digital.
+    synonyms: ['order channel', 'sales channel']
+  - name: daypart
+    expr: daypart
+    display_name: Daypart
+    comment: From the ticket start time - breakfast (<10:30), lunch (10:30-14), afternoon (14-17), dinner (17-21), late night.
+  - name: pos_system
+    expr: pos_system
+    display_name: POS system
+  - name: tender_type
+    expr: COALESCE(tender_type, 'Not recorded')
+    display_name: Tender type
+    synonyms: ['payment method']
+  - name: discount_flag
+    expr: CASE WHEN has_discount THEN 'With discount' ELSE 'No discount' END
+    display_name: Discounted ticket
+measures:
+  - name: tickets
+    expr: COUNT(1)
+    display_name: Tickets
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+    synonyms: ['orders', 'checks', 'transactions']
+  - name: net_sales
+    expr: SUM(net_sales)
+    display_name: Net sales
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+    synonyms: ['revenue', 'sales']
+  - name: gross_sales
+    expr: SUM(gross_sales)
+    display_name: Gross sales
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+  - name: discounts
+    expr: SUM(check_discount)
+    display_name: Discounts
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+  - name: avg_ticket
+    expr: MEASURE(net_sales) / NULLIF(MEASURE(tickets), 0)
+    display_name: Average ticket
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}}
+    synonyms: ['average check', 'basket size']
+  - name: units_per_ticket
+    expr: SUM(units) / NULLIF(COUNT(1), 0)
+    display_name: Units per ticket
+    format: {type: number, decimal_places: {type: exact, places: 2}}
+  - name: discount_rate
+    expr: MEASURE(discounts) / NULLIF(MEASURE(gross_sales), 0)
+    display_name: Discount rate
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: discounted_ticket_share
+    expr: COUNT_IF(has_discount) / NULLIF(COUNT(1), 0)
+    display_name: Tickets with a discount
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: avg_order_minutes
+    expr: AVG(duration_minutes)
+    display_name: Average order duration (minutes)
+    comment: Minutes between the check's begin and end time.
+    format: {type: number, decimal_places: {type: exact, places: 1}}
+  - name: reconciliation_rate
+    expr: COUNT_IF(reconciles) / NULLIF(COUNT(1), 0)
+    display_name: Tickets reconciled
+    format: {type: percentage, decimal_places: {type: exact, places: 2}}
+  - name: zero_total_tickets
+    expr: COUNT_IF(is_zero_total)
+    display_name: Zero-total tickets
+    comment: Comped or fully voided orders.
+    format: {type: number, decimal_places: {type: exact, places: 0}}

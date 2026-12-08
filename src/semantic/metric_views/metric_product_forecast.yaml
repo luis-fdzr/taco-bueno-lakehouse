@@ -1,0 +1,69 @@
+version: 1.1
+comment: >-
+  Daily product and combo demand forecast (ml_demand_forecast, next horizon_days): expected units sold at
+  menu price with P10-P90 bands, the champion model of each product's selection group and the strong/weak
+  classification of the date. Bands summed over products are a conservative envelope, not a P10/P90 of the total.
+source: ${catalog}.${schema}.ml_demand_forecast
+fields:
+  - name: forecast_date
+    expr: CAST(forecast_date AS DATE)
+    display_name: Forecast date
+    format: {type: date, date_format: year_month_day, leading_zeros: true}
+  - name: week
+    expr: DATE_TRUNC('WEEK', forecast_date)
+    display_name: Week
+  - name: month
+    expr: DATE_TRUNC('MONTH', forecast_date)
+    display_name: Month
+    format: {type: date, date_format: locale_short_month, leading_zeros: false}
+  - name: weekday
+    expr: DATE_FORMAT(forecast_date, 'EEEE')
+    display_name: Weekday
+  - name: product_key
+    expr: product_key
+    display_name: Product key
+  - name: product_name
+    expr: product_name
+    display_name: Product
+    synonyms: ['item', 'menu item']
+  - name: category
+    expr: category
+    display_name: Category
+  - name: product_role
+    expr: product_role
+    display_name: Product role
+  - name: demand_cluster
+    expr: cluster_name
+    display_name: Demand-pattern cluster
+    synonyms: ['product cluster']
+  - name: selection_group
+    expr: selection_group
+    display_name: Model selection group
+    comment: Group whose pooled backtest WMAPE chose the model (cluster and product role by default).
+  - name: model
+    expr: method
+    display_name: Forecast model
+    comment: Champion candidate of the selection group (see ml_model_leaderboard).
+    synonyms: ['method', 'champion model']
+  - name: date_classification
+    expr: COALESCE(date_classification, 'Normal')
+    display_name: Date classification
+    comment: Strong, Weak or Normal chain traffic expected that day (ml_strong_dates).
+measures:
+  - name: units_forecast
+    expr: SUM(units_forecast)
+    display_name: Expected units
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+    synonyms: ['forecast', 'expected demand', 'predicted units']
+  - name: units_lower
+    expr: SUM(units_lower)
+    display_name: Expected units, P10
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: units_upper
+    expr: SUM(units_upper)
+    display_name: Expected units, P90
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: products
+    expr: COUNT(DISTINCT product_key)
+    display_name: Products
+    format: {type: number, decimal_places: {type: exact, places: 0}}

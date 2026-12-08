@@ -4,6 +4,11 @@ The dashboard is deployed by the bundle (resources/dashboards/). Dataset queries
 unqualified table names; the bundle sets the catalog and schema per target
 (`dataset_catalog` / `dataset_schema`), so the same file works in dev and prod.
 
+KPIs come from the Unity Catalog metric views (metric_*, src/semantic/metric_views) through
+MEASURE(), so the dashboard, Genie and ad-hoc SQL share one definition of each number.
+Analyses that are not plain KPIs (event impact against the no-game control, segment
+profiles, quality-gate history) still read their gold or ML tables.
+
     python tools/dashboard/build_dashboard.py
 """
 
@@ -21,41 +26,56 @@ PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4
 # --------------------------------------------------------------------------- #
 DATASETS = {
     "kpi_totals": """
-SELECT sum(net_sales) AS net_sales, sum(tickets) AS tickets, sum(net_sales) / sum(tickets) AS avg_ticket,
-       count(DISTINCT store_id) AS stores, count(DISTINCT business_date) AS days,
-       sum(net_sales) / count(*) AS net_sales_per_store_day
-FROM mv_daily_store_sales""",
+SELECT MEASURE(net_sales) AS net_sales, MEASURE(tickets) AS tickets, MEASURE(avg_ticket) AS avg_ticket,
+       MEASURE(stores) AS stores, MEASURE(days) AS days, MEASURE(net_sales_per_store_day) AS net_sales_per_store_day
+FROM metric_store_sales""",
     "kpis_monthly": """
-SELECT month, net_sales_per_store_day, tickets_per_store_day, avg_ticket
-FROM mv_executive_kpis""",
+SELECT month, MEASURE(net_sales_per_store_day) AS net_sales_per_store_day,
+       MEASURE(tickets_per_store_day) AS tickets_per_store_day, MEASURE(avg_ticket) AS avg_ticket
+FROM metric_store_sales GROUP BY month""",
     "yoy_long": """
-SELECT month, 'Net sales per store-day' AS metric, round(net_sales_per_store_day_yoy * 100, 1) AS yoy_pct FROM mv_executive_kpis WHERE yoy_comparable
-UNION ALL SELECT month, 'Tickets per store-day', round(tickets_per_store_day_yoy * 100, 1) FROM mv_executive_kpis WHERE yoy_comparable
-UNION ALL SELECT month, 'Average ticket', round(avg_ticket_yoy * 100, 1) FROM mv_executive_kpis WHERE yoy_comparable""",
+WITH m AS (
+  SELECT month, MEASURE(net_sales_per_store_day_yoy) AS sales, MEASURE(tickets_per_store_day_yoy) AS traffic,
+         MEASURE(avg_ticket_yoy) AS ticket, MEASURE(days) AS days, MEASURE(days_ly) AS days_ly
+  FROM metric_store_sales GROUP BY month
+)
+SELECT month, metric, round(value * 100, 1) AS yoy_pct
+FROM m LATERAL VIEW stack(3, 'Net sales per store-day', sales, 'Tickets per store-day', traffic,
+                             'Average ticket', ticket) s AS metric, value
+WHERE days >= 25 AND days_ly >= 25""",
     "channel_month": """
-SELECT month, 'Drive-thru' AS channel, round(drive_thru_share * 100, 1) AS share_pct FROM mv_executive_kpis WHERE new_pos_share > 0.99
-UNION ALL SELECT month, 'In-store', round(in_store_share * 100, 1) FROM mv_executive_kpis WHERE new_pos_share > 0.99
-UNION ALL SELECT month, 'Delivery & digital', round(delivery_share * 100, 1) FROM mv_executive_kpis WHERE new_pos_share > 0.99""",
+WITH m AS (
+  SELECT month, MEASURE(drive_thru_share) AS drive_thru, MEASURE(in_store_share) AS in_store,
+         MEASURE(delivery_share) AS delivery, MEASURE(new_pos_share) AS new_pos
+  FROM metric_store_sales GROUP BY month
+)
+SELECT month, channel, round(share * 100, 1) AS share_pct
+FROM m LATERAL VIEW stack(3, 'Drive-thru', drive_thru, 'In-store', in_store, 'Delivery & digital', delivery) s AS channel, share
+WHERE new_pos > 0.99""",
     "markets": """
-SELECT market, count(DISTINCT store_id) AS stores, round(avg(net_sales), 0) AS net_sales_per_store_day,
-       round(sum(net_sales) / sum(tickets), 2) AS avg_ticket, round(sum(net_sales_delivery) / sum(net_sales) * 100, 1) AS delivery_pct
-FROM mv_daily_store_sales WHERE pos_system = 'New' GROUP BY market""",
+SELECT market, MEASURE(stores) AS stores, round(MEASURE(net_sales_per_store_day), 0) AS net_sales_per_store_day,
+       round(MEASURE(avg_ticket), 2) AS avg_ticket, round(MEASURE(delivery_share) * 100, 1) AS delivery_pct
+FROM metric_store_sales WHERE pos_system = 'New' GROUP BY market""",
     "weekday": """
-SELECT concat(CAST((day_of_week + 5) % 7 + 1 AS STRING), '. ', substr(day_name, 1, 3)) AS weekday,
-       round(avg(net_sales), 0) AS net_sales_per_store, round(avg(tickets), 1) AS tickets_per_store
-FROM mv_daily_store_sales GROUP BY 1""",
+SELECT concat(CAST(weekday_number AS STRING), '. ', substr(weekday, 1, 3)) AS weekday,
+       round(MEASURE(net_sales_per_store_day), 0) AS net_sales_per_store,
+       round(MEASURE(tickets_per_store_day), 1) AS tickets_per_store
+FROM metric_store_sales GROUP BY weekday_number, weekday""",
     "daypart": """
-SELECT '1. Breakfast' AS daypart, round(sum(net_sales_breakfast) / sum(net_sales) * 100, 1) AS share_pct FROM mv_daily_store_sales
-UNION ALL SELECT '2. Lunch', round(sum(net_sales_lunch) / sum(net_sales) * 100, 1) FROM mv_daily_store_sales
-UNION ALL SELECT '3. Afternoon', round(sum(net_sales_afternoon) / sum(net_sales) * 100, 1) FROM mv_daily_store_sales
-UNION ALL SELECT '4. Dinner', round(sum(net_sales_dinner) / sum(net_sales) * 100, 1) FROM mv_daily_store_sales
-UNION ALL SELECT '5. Late night', round(sum(net_sales_late_night) / sum(net_sales) * 100, 1) FROM mv_daily_store_sales""",
+WITH m AS (
+  SELECT MEASURE(breakfast_share) AS b, MEASURE(lunch_share) AS l, MEASURE(afternoon_share) AS a,
+         MEASURE(dinner_share) AS d, MEASURE(late_night_share) AS n
+  FROM metric_store_sales
+)
+SELECT daypart, round(share * 100, 1) AS share_pct
+FROM m LATERAL VIEW stack(5, '1. Breakfast', b, '2. Lunch', l, '3. Afternoon', a, '4. Dinner', d,
+                             '5. Late night', n) s AS daypart, share""",
     "holidays": """
-SELECT holiday_name, round((sum(net_sales) / sum(baseline_net_sales_4w) - 1) * 100, 1) AS lift_pct,
-       count(DISTINCT business_date) AS dates
-FROM mv_daily_store_sales
-WHERE holiday_name IS NOT NULL AND baseline_net_sales_4w IS NOT NULL
-GROUP BY holiday_name""",
+SELECT holiday AS holiday_name, round(MEASURE(net_sales_lift_vs_baseline) * 100, 1) AS lift_pct,
+       MEASURE(days) AS dates
+FROM metric_store_sales
+WHERE holiday <> 'No holiday'
+GROUP BY holiday""",
     "sports_all": """
 SELECT exposure_type, round(incremental_lift_vs_no_game * 100, 2) AS lift_pct, store_days
 FROM mv_event_impact
@@ -70,8 +90,8 @@ WHERE market = 'All markets' AND exposure_type <> 'No relevant game'
 GROUP BY exposure_type
 ORDER BY `Weekend lift %`""",
     "forecast_totals": """
-SELECT sum(tickets_forecast) AS tickets, sum(net_sales_forecast) AS net_sales
-FROM ml_market_forecast""",
+SELECT MEASURE(tickets_forecast) AS tickets, MEASURE(net_sales_forecast) AS net_sales
+FROM metric_market_forecast""",
     "chain_actual_forecast": """
 SELECT date, CASE source WHEN 'actual' THEN 'Actual' ELSE 'Forecast' END AS series, tickets
 FROM ml_strong_dates
@@ -96,14 +116,29 @@ UNION ALL
 SELECT f.forecast_date, t.product, f.units_forecast
 FROM ml_demand_forecast f JOIN top t USING (product_key)""",
     "accuracy": """
-SELECT CASE series_type WHEN 'product_units' THEN 'Products and combos (units)'
-                        WHEN 'tickets_per_store' THEN 'Tickets per store, by market'
-                        ELSE 'Net sales per store, by market' END AS `Forecast`,
-       count(DISTINCT series_key) AS `Series`,
-       round(sum(abs(actual - forecast)) / sum(actual) * 100, 1) AS `Forecast WAPE %`,
-       round(sum(abs(actual - baseline)) / sum(actual) * 100, 1) AS `Seasonal naive WAPE %`
-FROM ml_forecast_backtest
-GROUP BY series_type""",
+SELECT forecast_type AS `Forecast`, MEASURE(series_count) AS `Series`,
+       round(MEASURE(wmape) * 100, 1) AS `Forecast WMAPE %`,
+       round(MEASURE(baseline_wmape) * 100, 1) AS `Seasonal naive WMAPE %`
+FROM metric_forecast_accuracy
+GROUP BY forecast_type""",
+    "selection_strategies": """
+SELECT CASE strategy WHEN 'cluster_role' THEN '1. Per cluster and product role (in use)'
+                     WHEN 'cluster' THEN '2. Per demand-pattern cluster'
+                     WHEN 'global' THEN '3. One model for all series'
+                     WHEN 'series' THEN '4. Per series, all candidates'
+                     WHEN 'baseline' THEN '5. Seasonal naive for every series'
+                     ELSE '6. Previous method (per series, one window)' END AS `Model selection`,
+       round(wmape * 100, 2) AS `WMAPE %`, round(wmape_menu_item * 100, 2) AS `Menu items %`,
+       round(wmape_bundle * 100, 2) AS `Bundles %`
+FROM ml_model_selection_strategies
+ORDER BY 1""",
+    "cluster_champions": """
+SELECT selection_group AS `Selection group (cluster · role)`, candidate AS `Champion model`,
+       series AS `Series`, round(wmape * 100, 1) AS `WMAPE % (latest 4 folds)`,
+       round(bias * 100, 1) AS `Bias %`
+FROM ml_model_leaderboard
+WHERE evaluation = 'production' AND is_champion
+ORDER BY actual_units DESC""",
     "price_sensitivity": """
 SELECT product_name AS `Product`, product_role AS `Type`, round(current_price, 2) AS `Current price`,
        round(units_change_pct * 100, 1) AS `Units change at +5% price, %`, round(implied_elasticity, 2) AS `Implied elasticity`
@@ -117,25 +152,24 @@ SELECT segment_name AS `Segment`, stores AS `Stores`, round(avg_daily_net_sales,
 FROM ml_store_segment_profiles
 ORDER BY avg_daily_net_sales DESC""",
     "segments_market": """
-SELECT market, segment_name AS segment, count(*) AS stores
-FROM ml_store_segments GROUP BY market, segment_name""",
+SELECT market, store_segment AS segment, MEASURE(stores) AS stores
+FROM metric_store_sales WHERE store_segment <> 'Not segmented' GROUP BY market, store_segment""",
     "top_products": """
-SELECT product_name, round(sales_amount, 0) AS sales
-FROM mv_dim_product
+SELECT product_name, round(MEASURE(sales_amount), 0) AS sales
+FROM metric_product_demand
 WHERE product_role IN ('Menu item', 'Bundle')
-ORDER BY sales_amount DESC LIMIT 15""",
+GROUP BY product_name
+ORDER BY sales DESC LIMIT 15""",
     "price_waves": """
 SELECT month, count_if(price_change_pct > 0) AS increases
 FROM mv_product_price_history
 WHERE prev_modal_price IS NOT NULL
 GROUP BY month""",
     "dq_totals": """
-SELECT round(sum(reconciliation_rate * tickets) / sum(tickets) * 100, 2) AS reconciled_pct,
-       sum(quarantined_rows) AS quarantined_rows,
-       count_if(day_status = 'Missing file') AS missing_days,
-       sum(reused_check_numbers) AS reused_check_numbers,
+SELECT round(MEASURE(reconciliation_rate) * 100, 2) AS reconciled_pct, MEASURE(quarantined_rows) AS quarantined_rows,
+       MEASURE(missing_days) AS missing_days, MEASURE(reused_check_numbers) AS reused_check_numbers,
        (SELECT count(*) FROM mv_dim_store WHERE has_sales AND latitude IS NULL) AS stores_without_location
-FROM mv_data_quality_daily""",
+FROM metric_data_quality""",
     "dq_daily": """
 SELECT business_date, day_status,
        CASE WHEN day_status = 'Complete' THEN tickets ELSE 30000 END AS bar_height
@@ -333,14 +367,28 @@ def forecasts() -> list:
         place(chart("line", "product_forecast", "date", "units", "Top 6 products: daily units at menu price "
                     "(actual to Sep 27, forecast after)", "Date", "Units", color="product", color_title="Product"),
               0, 16, 6, 7),
-        place(table("accuracy", [("Forecast", "string"), ("Series", "integer"), ("Forecast WAPE %", "float"),
-                                 ("Seasonal naive WAPE %", "float")],
-                    "Backtest accuracy, Jul 1 to Sep 27, 2026 (lower is better)"), 0, 23, 3, 5),
+        place(table("accuracy", [("Forecast", "string"), ("Series", "integer"), ("Forecast WMAPE %", "float"),
+                                 ("Seasonal naive WMAPE %", "float")],
+                    "Backtest accuracy, Jul 1 to Sep 27, 2026 (lower is better)",
+                    description="WMAPE = sum of absolute errors / sum of actuals, from the metric view "
+                                "metric_forecast_accuracy."), 0, 23, 3, 5),
         place(table("price_sensitivity", [("Product", "string"), ("Type", "string"), ("Current price", "money"),
                                           ("Units change at +5% price, %", "float"), ("Implied elasticity", "money")],
                     "Price sensitivity scenario (+5% on every menu price)",
                     description="Only value items show the expected response; core items need a controlled price test."),
               3, 23, 3, 5),
+        place(text("## Cluster-based model selection\n"
+                   "Eight candidate models are backtested on four rolling forecast origins. In each selection group "
+                   "(demand-pattern cluster x menu item / bundle) the model with the lowest pooled WMAPE forecasts every "
+                   "product of the group. The comparison scores each way of choosing on the Jul 1 - Sep 27 backtest, "
+                   "with the choice made on the windows before it."), 0, 28, 6, 2),
+        place(table("selection_strategies", [("Model selection", "string"), ("WMAPE %", "float"),
+                                             ("Menu items %", "float"), ("Bundles %", "float")],
+                    "Products and combos: WMAPE by way of choosing the model (lower is better)"), 0, 30, 3, 5),
+        place(table("cluster_champions", [("Selection group (cluster · role)", "string"), ("Champion model", "string"),
+                                          ("Series", "integer"), ("WMAPE % (latest 4 folds)", "float"),
+                                          ("Bias %", "float")],
+                    "Champion model per selection group (used for the forecast above)"), 3, 30, 3, 5),
     ]
 
 

@@ -1,0 +1,93 @@
+version: 1.1
+comment: >-
+  Backtest accuracy of the demand forecasts (ml_forecast_backtest): WMAPE, bias and forecast value added over
+  the seasonal-naive baseline, by forecast type, product, demand-pattern cluster, selection group and model.
+  WMAPE = sum(|actual - forecast|) / sum(|actual|), so it aggregates correctly at any grain. Always group or
+  filter by forecast type: units, tickets per store and net sales per store are not additive with each other.
+source: ${catalog}.${schema}.ml_forecast_backtest
+joins:
+  - name: series
+    source: ${catalog}.${schema}.ml_forecast_metrics
+    using: [series_type, series_key]
+fields:
+  - name: forecast_type
+    expr: |-
+      CASE series_type
+        WHEN 'product_units' THEN 'Products and combos (units)'
+        WHEN 'tickets_per_store' THEN 'Tickets per store, by market'
+        WHEN 'net_sales_per_store' THEN 'Net sales per store, by market'
+        ELSE series_type
+      END
+    display_name: Forecast
+  - name: series_key
+    expr: series_key
+    display_name: Series
+    comment: Product key or market.
+  - name: product_name
+    expr: COALESCE(series.product_name, series_key)
+    display_name: Product or market
+  - name: product_role
+    expr: COALESCE(series.product_role, 'Market')
+    display_name: Product role
+  - name: demand_cluster
+    expr: COALESCE(series.cluster_name, 'Market')
+    display_name: Demand-pattern cluster
+    synonyms: ['product cluster']
+  - name: selection_group
+    expr: COALESCE(selection_group, 'Market model')
+    display_name: Model selection group
+  - name: model
+    expr: method
+    display_name: Model
+    synonyms: ['method', 'champion model']
+  - name: date
+    expr: CAST(date AS DATE)
+    display_name: Date
+    format: {type: date, date_format: year_month_day, leading_zeros: true}
+  - name: month
+    expr: DATE_TRUNC('MONTH', date)
+    display_name: Month
+    format: {type: date, date_format: locale_short_month, leading_zeros: false}
+measures:
+  - name: actual
+    expr: SUM(actual)
+    display_name: Actual
+    format: {type: number, decimal_places: {type: max, places: 2}, abbreviation: compact}
+  - name: forecast
+    expr: SUM(forecast)
+    display_name: Forecast
+    format: {type: number, decimal_places: {type: max, places: 2}, abbreviation: compact}
+  - name: abs_error
+    expr: SUM(ABS(actual - forecast))
+    display_name: Absolute error
+    format: {type: number, decimal_places: {type: max, places: 2}, abbreviation: compact}
+  - name: wmape
+    expr: SUM(ABS(actual - forecast)) / NULLIF(SUM(ABS(actual)), 0)
+    display_name: WMAPE
+    comment: Volume-weighted mean absolute percentage error (same as WAPE). Lower is better.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+    synonyms: ['WAPE', 'forecast error', 'error rate']
+  - name: baseline_wmape
+    expr: SUM(ABS(actual - baseline)) / NULLIF(SUM(ABS(actual)), 0)
+    display_name: Seasonal-naive WMAPE
+    comment: WMAPE of the same-weekday average of the 8 weeks before the backtest.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: forecast_value_added
+    expr: MEASURE(baseline_wmape) - MEASURE(wmape)
+    display_name: Forecast value added
+    comment: WMAPE points the forecast saves against the seasonal-naive baseline; positive is better.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+    synonyms: ['FVA']
+  - name: accuracy
+    expr: 1 - MEASURE(wmape)
+    display_name: Forecast accuracy
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: bias
+    expr: SUM(forecast) / NULLIF(SUM(actual), 0) - 1
+    display_name: Bias
+    comment: Positive = over-forecast.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: series_count
+    expr: COUNT(DISTINCT series_key)
+    display_name: Series
+    format: {type: number, decimal_places: {type: exact, places: 0}}

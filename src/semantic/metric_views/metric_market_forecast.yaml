@@ -1,0 +1,60 @@
+version: 1.1
+comment: >-
+  Daily traffic and sales forecast per market (ml_market_forecast, next horizon_days): expected tickets and
+  net sales with P10-P90 bands. Market bands summed over markets are a conservative envelope.
+source: ${catalog}.${schema}.ml_market_forecast
+fields:
+  - name: forecast_date
+    expr: CAST(forecast_date AS DATE)
+    display_name: Forecast date
+    format: {type: date, date_format: year_month_day, leading_zeros: true}
+  - name: week
+    expr: DATE_TRUNC('WEEK', forecast_date)
+    display_name: Week
+  - name: month
+    expr: DATE_TRUNC('MONTH', forecast_date)
+    display_name: Month
+    format: {type: date, date_format: locale_short_month, leading_zeros: false}
+  - name: weekday
+    expr: DATE_FORMAT(forecast_date, 'EEEE')
+    display_name: Weekday
+  - name: market
+    expr: market
+    display_name: Market
+    synonyms: ['metro', 'region']
+measures:
+  - name: tickets_forecast
+    expr: SUM(tickets_forecast)
+    display_name: Expected tickets
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+    synonyms: ['expected traffic', 'forecast tickets', 'expected orders']
+  - name: tickets_lower
+    expr: SUM(tickets_lower)
+    display_name: Expected tickets, P10
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: tickets_upper
+    expr: SUM(tickets_upper)
+    display_name: Expected tickets, P90
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: net_sales_forecast
+    expr: SUM(net_sales_forecast)
+    display_name: Expected net sales
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+    synonyms: ['expected revenue', 'forecast sales', 'sales forecast']
+  - name: net_sales_lower
+    expr: SUM(net_sales_lower)
+    display_name: Expected net sales, P10
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: net_sales_upper
+    expr: SUM(net_sales_upper)
+    display_name: Expected net sales, P90
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: avg_ticket_forecast
+    expr: MEASURE(net_sales_forecast) / NULLIF(MEASURE(tickets_forecast), 0)
+    display_name: Expected average ticket
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}}
+  - name: store_days
+    expr: SUM(stores)
+    display_name: Store-days planned
+    comment: Active stores (median of the last 14 days) summed over forecast days.
+    format: {type: number, decimal_places: {type: exact, places: 0}}

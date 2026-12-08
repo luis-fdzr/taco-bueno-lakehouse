@@ -1,0 +1,92 @@
+version: 1.1
+comment: >-
+  Daily product demand by market (gold table mv_daily_product_demand): units served, units sold at a menu
+  price, sales, average menu price and assortment, with each product's demand-pattern cluster
+  (ml_product_segments). Units include combo components; priced units are what pricing decisions act on.
+source: ${catalog}.${schema}.mv_daily_product_demand
+joins:
+  - name: cluster
+    source: ${catalog}.${schema}.ml_product_segments
+    using: [product_key]
+fields:
+  - name: business_date
+    expr: business_date
+    display_name: Business date
+    format: {type: date, date_format: year_month_day, leading_zeros: true}
+  - name: week
+    expr: DATE_TRUNC('WEEK', business_date)
+    display_name: Week
+  - name: month
+    expr: DATE_TRUNC('MONTH', business_date)
+    display_name: Month
+    format: {type: date, date_format: locale_short_month, leading_zeros: false}
+  - name: weekday
+    expr: DATE_FORMAT(business_date, 'EEEE')
+    display_name: Weekday
+  - name: market
+    expr: market
+    display_name: Market
+  - name: product_key
+    expr: product_key
+    display_name: Product key
+    comment: Product name normalized across POS systems and menu versions.
+  - name: product_name
+    expr: product_name
+    display_name: Product
+    synonyms: ['item', 'menu item']
+  - name: category
+    expr: category
+    display_name: Category
+  - name: product_role
+    expr: product_role
+    display_name: Product role
+    comment: Menu item, Bundle (combos, platters, boxes), Modifier or Non-menu.
+  - name: demand_cluster
+    expr: COALESCE(cluster.segment_name, 'Unclustered')
+    display_name: Demand-pattern cluster
+    comment: K-means cluster of the product's weekday profile, volatility, trend and volume (ml_product_segments).
+    synonyms: ['product cluster', 'product segment']
+measures:
+  - name: units
+    expr: SUM(units)
+    display_name: Units served
+    comment: Every unit served, including combo components (kitchen and inventory demand).
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: priced_units
+    expr: SUM(priced_units)
+    display_name: Units sold at menu price
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+    synonyms: ['units sold', 'quantity sold']
+  - name: sales_amount
+    expr: SUM(sales_amount)
+    display_name: Item sales
+    comment: Gross item sales before ticket discounts and tax.
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+    synonyms: ['product sales', 'revenue']
+  - name: avg_menu_price
+    expr: SUM(avg_menu_price * priced_units) FILTER (WHERE avg_menu_price IS NOT NULL) / NULLIF(SUM(priced_units) FILTER (WHERE avg_menu_price IS NOT NULL), 0)
+    display_name: Average menu price
+    comment: Unit price weighted by priced units.
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}}
+    synonyms: ['price']
+  - name: component_share
+    expr: 1 - SUM(priced_units) / NULLIF(SUM(units), 0)
+    display_name: Share served inside combos
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: tickets_with_product
+    expr: SUM(tickets_with_product)
+    display_name: Tickets with the product
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: store_days_selling
+    expr: SUM(stores_selling)
+    display_name: Store-days selling
+    comment: Stores that sold the product, summed over days (assortment).
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: units_per_store_day
+    expr: MEASURE(units) / NULLIF(MEASURE(store_days_selling), 0)
+    display_name: Units per selling store-day
+    format: {type: number, decimal_places: {type: exact, places: 1}}
+  - name: products
+    expr: COUNT(DISTINCT product_key)
+    display_name: Products
+    format: {type: number, decimal_places: {type: exact, places: 0}}

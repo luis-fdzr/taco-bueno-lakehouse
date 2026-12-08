@@ -1,0 +1,85 @@
+version: 1.1
+comment: >-
+  Daily data-quality scorecard (gold table mv_data_quality_daily, one row per calendar day so missing exports
+  are counted): export coverage, quarantined rows, ticket reconciliation, store coverage and known POS defects.
+source: ${catalog}.${schema}.mv_data_quality_daily
+fields:
+  - name: business_date
+    expr: business_date
+    display_name: Business date
+    format: {type: date, date_format: year_month_day, leading_zeros: true}
+  - name: month
+    expr: DATE_TRUNC('MONTH', business_date)
+    display_name: Month
+    format: {type: date, date_format: locale_short_month, leading_zeros: false}
+  - name: weekday
+    expr: day_name
+    display_name: Weekday
+  - name: day_status
+    expr: day_status
+    display_name: Day status
+    comment: Complete, Partial (fewer than 80% of the expected stores reported) or Missing file.
+  - name: holiday
+    expr: COALESCE(holiday_name, 'No holiday')
+    display_name: Holiday
+measures:
+  - name: calendar_days
+    expr: COUNT(1)
+    display_name: Calendar days
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: complete_days
+    expr: COUNT_IF(day_status = 'Complete')
+    display_name: Complete days
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: missing_days
+    expr: COUNT_IF(day_status = 'Missing file')
+    display_name: Missing export days
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+    synonyms: ['missing files', 'gaps']
+  - name: partial_days
+    expr: COUNT_IF(day_status = 'Partial')
+    display_name: Partial days
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: files
+    expr: SUM(files)
+    display_name: Export files
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: raw_rows
+    expr: SUM(raw_rows)
+    display_name: Raw rows
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: quarantined_rows
+    expr: SUM(quarantined_rows)
+    display_name: Quarantined rows
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: quarantine_share
+    expr: MEASURE(quarantined_rows) / NULLIF(MEASURE(raw_rows), 0)
+    display_name: Quarantine share
+    format: {type: percentage, decimal_places: {type: max, places: 3}}
+  - name: tickets
+    expr: SUM(tickets)
+    display_name: Tickets
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: reconciliation_rate
+    expr: SUM(reconciliation_rate * tickets) / NULLIF(SUM(tickets) FILTER (WHERE reconciliation_rate IS NOT NULL), 0)
+    display_name: Tickets reconciled
+    comment: Share of tickets whose header total matches the sum of their lines (error-level gate at 99.5%).
+    format: {type: percentage, decimal_places: {type: exact, places: 2}}
+  - name: store_coverage
+    expr: SUM(stores_reporting) / NULLIF(SUM(stores_expected), 0)
+    display_name: Store coverage
+    comment: Stores reporting / stores active that day.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: zero_total_tickets
+    expr: SUM(zero_total_tickets)
+    display_name: Zero-total tickets
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: reused_check_numbers
+    expr: SUM(reused_check_numbers)
+    display_name: Reused check numbers
+    comment: Legacy-POS defect handled by the ticket key (check start time).
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: inconsistent_headers
+    expr: SUM(tickets_with_inconsistent_header)
+    display_name: Tickets with inconsistent headers
+    format: {type: number, decimal_places: {type: exact, places: 0}}

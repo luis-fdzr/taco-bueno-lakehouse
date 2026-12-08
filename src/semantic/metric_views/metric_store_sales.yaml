@@ -1,0 +1,264 @@
+version: 1.1
+comment: >-
+  Taco Bueno store-day sales KPIs (gold table mv_daily_store_sales): net sales, traffic, average ticket,
+  productivity per store-day, channel and daypart mix, discounts, lift against the same weekday of the 4
+  previous weeks and year-over-year change. Net sales = after discounts, before tax. Channel shares use
+  new-POS store-days only (the legacy POS did not record delivery). YoY measures are meant to be grouped by month.
+source: ${catalog}.${schema}.mv_daily_store_sales
+joins:
+  - name: segment
+    source: ${catalog}.${schema}.ml_store_segments
+    using: [store_id]
+fields:
+  - name: business_date
+    expr: business_date
+    display_name: Business date
+    comment: Business day of the sales (the POS export is dated the day after).
+    format: {type: date, date_format: year_month_day, leading_zeros: true}
+  - name: week
+    expr: DATE_TRUNC('WEEK', business_date)
+    display_name: Week
+    comment: Monday of the business week.
+  - name: month
+    expr: DATE_TRUNC('MONTH', business_date)
+    display_name: Month
+    format: {type: date, date_format: locale_short_month, leading_zeros: false}
+  - name: year
+    expr: YEAR(business_date)
+    display_name: Year
+  - name: weekday
+    expr: day_name
+    display_name: Weekday
+    synonyms: ['day of week']
+  - name: weekday_number
+    expr: (day_of_week + 5) % 7 + 1
+    display_name: Weekday number
+    comment: 1 = Monday ... 7 = Sunday, to sort weekdays.
+  - name: day_type
+    expr: CASE WHEN is_weekend THEN 'Weekend' ELSE 'Weekday' END
+    display_name: Weekday or weekend
+  - name: market
+    expr: market
+    display_name: Market
+    comment: Metro market by distance to DFW, Oklahoma City, Tulsa or Houston; 'Unknown' for stores missing from the city file.
+    synonyms: ['metro', 'region']
+  - name: city
+    expr: city
+    display_name: City
+  - name: state
+    expr: state
+    display_name: State
+  - name: store_id
+    expr: store_id
+    display_name: Store
+    synonyms: ['store number', 'restaurant']
+  - name: store_status
+    expr: store_status
+    display_name: Store status
+  - name: store_segment
+    expr: COALESCE(segment.segment_name, 'Not segmented')
+    display_name: Store segment
+    comment: K-means store segment (ml_store_segments); stores with fewer than 60 days of sales are not segmented.
+    synonyms: ['segment', 'store cluster']
+  - name: pos_system
+    expr: pos_system
+    display_name: POS system
+    comment: Legacy (until 2026-01-19) or New point-of-sale system.
+  - name: holiday
+    expr: COALESCE(holiday_name, 'No holiday')
+    display_name: Holiday
+  - name: holiday_type
+    expr: COALESCE(holiday_type, 'No holiday')
+    display_name: Holiday type
+  - name: school_period
+    expr: school_period
+    display_name: School period
+  - name: is_payday_window
+    expr: is_payday_window
+    display_name: Pay-day window
+  - name: is_taco_tuesday
+    expr: is_taco_tuesday
+    display_name: Taco Tuesday
+  - name: sports_context
+    expr: |-
+      CASE
+        WHEN national_marquee_event THEN 'National marquee event'
+        WHEN regional_postseason_game THEN 'Regional team in postseason'
+        WHEN regional_nfl_games > 0 THEN 'Regional NFL game'
+        WHEN regional_ncaaf_games > 0 THEN 'Regional college football game'
+        WHEN regional_team_games > 0 THEN 'Other regional game'
+        WHEN local_venue_games > 0 THEN 'Game at a local venue'
+        ELSE 'No relevant game'
+      END
+    display_name: Sports context
+    comment: Most important game the store was exposed to that day (see docs/08_sports_events.md).
+    synonyms: ['game day', 'sports event']
+measures:
+  - name: net_sales
+    expr: SUM(net_sales)
+    display_name: Net sales
+    comment: Sales after discounts, before tax.
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+    synonyms: ['revenue', 'sales']
+  - name: gross_sales
+    expr: SUM(gross_sales)
+    display_name: Gross sales
+    comment: Sales before discounts and tax.
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+  - name: discounts
+    expr: SUM(discounts)
+    display_name: Discounts
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+  - name: tax
+    expr: SUM(tax)
+    display_name: Tax
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+  - name: tickets
+    expr: SUM(tickets)
+    display_name: Tickets
+    comment: Number of checks (orders).
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+    synonyms: ['orders', 'checks', 'traffic', 'transactions']
+  - name: units
+    expr: SUM(units)
+    display_name: Units
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: store_days
+    expr: COUNT(1)
+    display_name: Store-days
+    comment: Days with sales summed over stores; the denominator of every per-store-day KPI.
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: stores
+    expr: COUNT(DISTINCT store_id)
+    display_name: Stores
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: days
+    expr: COUNT(DISTINCT business_date)
+    display_name: Days with data
+    format: {type: number, decimal_places: {type: exact, places: 0}}
+  - name: avg_ticket
+    expr: MEASURE(net_sales) / NULLIF(MEASURE(tickets), 0)
+    display_name: Average ticket
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}}
+    synonyms: ['average check', 'basket size']
+  - name: net_sales_per_store_day
+    expr: MEASURE(net_sales) / NULLIF(MEASURE(store_days), 0)
+    display_name: Net sales per store-day
+    comment: Productivity measure that is not distorted by store openings, closures or missing export days.
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 0}}
+    synonyms: ['average daily sales per store', 'AUV per day']
+  - name: tickets_per_store_day
+    expr: MEASURE(tickets) / NULLIF(MEASURE(store_days), 0)
+    display_name: Tickets per store-day
+    format: {type: number, decimal_places: {type: exact, places: 1}}
+    synonyms: ['traffic per store']
+  - name: units_per_ticket
+    expr: MEASURE(units) / NULLIF(MEASURE(tickets), 0)
+    display_name: Units per ticket
+    format: {type: number, decimal_places: {type: exact, places: 2}}
+  - name: discount_rate
+    expr: MEASURE(discounts) / NULLIF(MEASURE(gross_sales), 0)
+    display_name: Discount rate
+    comment: Discounts as a share of gross sales.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: drive_thru_share
+    expr: SUM(net_sales_drive_thru) FILTER (WHERE pos_system = 'New') / NULLIF(SUM(net_sales) FILTER (WHERE pos_system = 'New'), 0)
+    display_name: Drive-thru share
+    comment: Share of net sales, new-POS store-days only.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: in_store_share
+    expr: SUM(net_sales_in_store) FILTER (WHERE pos_system = 'New') / NULLIF(SUM(net_sales) FILTER (WHERE pos_system = 'New'), 0)
+    display_name: In-store share
+    comment: Share of net sales, new-POS store-days only.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: delivery_share
+    expr: SUM(net_sales_delivery) FILTER (WHERE pos_system = 'New') / NULLIF(SUM(net_sales) FILTER (WHERE pos_system = 'New'), 0)
+    display_name: Delivery & digital share
+    comment: Share of net sales (DoorDash, UberEats, GrubHub, online, mobile), new-POS store-days only.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+    synonyms: ['delivery mix', 'digital share']
+  - name: breakfast_share
+    expr: SUM(net_sales_breakfast) / NULLIF(SUM(net_sales), 0)
+    display_name: Breakfast share
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: lunch_share
+    expr: SUM(net_sales_lunch) / NULLIF(SUM(net_sales), 0)
+    display_name: Lunch share
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: afternoon_share
+    expr: SUM(net_sales_afternoon) / NULLIF(SUM(net_sales), 0)
+    display_name: Afternoon share
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: dinner_share
+    expr: SUM(net_sales_dinner) / NULLIF(SUM(net_sales), 0)
+    display_name: Dinner share
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: late_night_share
+    expr: SUM(net_sales_late_night) / NULLIF(SUM(net_sales), 0)
+    display_name: Late-night share
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: net_sales_lift_vs_baseline
+    expr: SUM(net_sales) FILTER (WHERE baseline_net_sales_4w IS NOT NULL) / NULLIF(SUM(baseline_net_sales_4w), 0) - 1
+    display_name: Net sales lift vs baseline
+    comment: Ratio of sums against the same weekday of the 4 previous weeks, so small baselines cannot dominate.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+    synonyms: ['lift', 'uplift']
+  - name: tickets_lift_vs_baseline
+    expr: SUM(tickets) FILTER (WHERE baseline_tickets_4w IS NOT NULL) / NULLIF(SUM(baseline_tickets_4w), 0) - 1
+    display_name: Tickets lift vs baseline
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: reconciliation_rate
+    expr: SUM(tickets_reconciled) / NULLIF(SUM(tickets), 0)
+    display_name: Tickets reconciled
+    comment: Share of tickets whose header total matches the sum of their lines.
+    format: {type: percentage, decimal_places: {type: exact, places: 2}}
+  - name: new_pos_share
+    expr: COUNT_IF(pos_system = 'New') / NULLIF(COUNT(1), 0)
+    display_name: Store-days on the new POS
+    comment: The POS migration ran from 2025-11-04 to 2026-01-19; channel mix is comparable only where this is ~100%.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+  - name: net_sales_ly
+    expr: SUM(net_sales)
+    display_name: Net sales, same month last year
+    window:
+      - order: month
+        range: current
+        offset: -12 month
+    format: {type: currency, currency_code: USD, decimal_places: {type: exact, places: 2}, abbreviation: compact}
+  - name: tickets_ly
+    expr: SUM(tickets)
+    display_name: Tickets, same month last year
+    window:
+      - order: month
+        range: current
+        offset: -12 month
+    format: {type: number, decimal_places: {type: exact, places: 0}, abbreviation: compact}
+  - name: store_days_ly
+    expr: COUNT(1)
+    display_name: Store-days, same month last year
+    window:
+      - order: month
+        range: current
+        offset: -12 month
+  - name: days_ly
+    expr: COUNT(DISTINCT business_date)
+    display_name: Days with data, same month last year
+    window:
+      - order: month
+        range: current
+        offset: -12 month
+  - name: net_sales_per_store_day_yoy
+    expr: (MEASURE(net_sales) / NULLIF(MEASURE(store_days), 0)) / NULLIF(MEASURE(net_sales_ly) / NULLIF(MEASURE(store_days_ly), 0), 0) - 1
+    display_name: Net sales per store-day, YoY
+    comment: Change vs the same month a year earlier; comparable when both months have 25+ days of data.
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+    synonyms: ['same store sales growth', 'sales growth']
+  - name: tickets_per_store_day_yoy
+    expr: (MEASURE(tickets) / NULLIF(MEASURE(store_days), 0)) / NULLIF(MEASURE(tickets_ly) / NULLIF(MEASURE(store_days_ly), 0), 0) - 1
+    display_name: Tickets per store-day, YoY
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}
+    synonyms: ['traffic growth']
+  - name: avg_ticket_yoy
+    expr: (MEASURE(net_sales) / NULLIF(MEASURE(tickets), 0)) / NULLIF(MEASURE(net_sales_ly) / NULLIF(MEASURE(tickets_ly), 0), 0) - 1
+    display_name: Average ticket, YoY
+    format: {type: percentage, decimal_places: {type: exact, places: 1}}

@@ -1,6 +1,8 @@
-# Daily orchestration: external data -> Lakeflow pipeline -> data-quality gate -> ML.
+# Daily orchestration: external data -> Lakeflow pipeline -> data-quality gate -> ML -> metric views.
 #
-# Trigger: file arrival on the raw POS volume (the daily export lands once a day).
+# Trigger: file arrival on the raw POS location (raw_volume_path). In every ingestion mode the daily export
+# appears there: uploaded to the managed volume, read in place from ADLS through an external volume, or
+# copied from ADLS by the adls_pos_sync job (docs/10_pos_ingestion_modes.md).
 # A schedule works too (see docs/02_pipeline_job.md); a job has one trigger type.
 #
 # Failure handling
@@ -10,13 +12,16 @@
 #     AUTO CDC, materialized views), so "Repair run" re-executes only failed tasks.
 #   * data_quality_gate fails the run when an error-level check breaks, which stops
 #     the ML tasks from publishing forecasts built on bad data.
+#   * publish_metric_views re-creates the semantic layer (definitions only, idempotent)
+#     whatever the ML tasks did, so the KPI definitions always match the repository.
 resources:
   jobs:
     daily_orchestration_job:
       name: taco_bueno_daily_orchestration
       description: >-
         Refreshes sports calendars, updates the taco_bueno_lakeflow pipeline, gates on data
-        quality, retrains store segments on Mondays (or on demand) and publishes demand forecasts.
+        quality, retrains store segments on Mondays (or on demand), publishes demand forecasts
+        chosen per product cluster by backtest WMAPE, and re-creates the metric views.
       max_concurrent_runs: 1
       timeout_seconds: 14400
       queue:
@@ -52,6 +57,12 @@ resources:
             dependencies:
               - requests>=2.31
               - openpyxl>=3.1
+        - environment_key: semantic_env
+          spec:
+            environment_version: "3"
+            dependencies:
+              - databricks-sdk>=0.60
+              - pyyaml>=6.0
       tags:
         project: taco_bueno
 
@@ -129,7 +140,9 @@ resources:
           timeout_seconds: 3600
 
         - task_key: demand_forecast
-          description: Product, combo and market traffic forecasts plus strong-date calendar (daily).
+          description: >-
+            Product and combo forecasts with the model chosen per demand-pattern cluster by backtest WMAPE,
+            market traffic forecasts and the strong-date calendar (daily).
           depends_on:
             - task_key: data_quality_gate
             - task_key: store_segmentation
@@ -142,3 +155,21 @@ resources:
               horizon_days: "{{job.parameters.forecast_horizon_days}}"
           max_retries: 1
           timeout_seconds: 3600
+
+        - task_key: publish_metric_views
+          description: Re-creates the Unity Catalog metric views (semantic layer) and smoke-tests every measure.
+          depends_on:
+            - task_key: demand_forecast
+          run_if: ALL_DONE
+          environment_key: semantic_env
+          spark_python_task:
+            python_file: ../../src/semantic/publish_metric_views.py
+            parameters:
+              - --catalog
+              - "{{job.parameters.catalog}}"
+              - --schema
+              - "{{job.parameters.schema}}"
+              - --warehouse-id
+              - ${var.warehouse_id}
+          max_retries: 1
+          timeout_seconds: 1800

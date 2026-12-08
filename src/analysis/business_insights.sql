@@ -75,9 +75,18 @@ FROM mv_dim_product GROUP BY ALL ORDER BY sales_amount DESC;
 -- Q11. Store segments
 SELECT * FROM ml_store_segment_profiles ORDER BY avg_daily_net_sales DESC;
 
--- Q12. Forecast accuracy (backtest)
-SELECT series_type, count(*) AS series, avg(wape_model) AS wape_model, avg(wape_baseline) AS wape_baseline
-FROM ml_forecast_metrics GROUP BY series_type;
+-- Q12. Forecast accuracy (backtest), pooled WMAPE from the metric view
+SELECT forecast_type, MEASURE(series_count) AS series, MEASURE(wmape) AS wmape, MEASURE(baseline_wmape) AS baseline_wmape,
+       MEASURE(forecast_value_added) AS forecast_value_added, MEASURE(bias) AS bias
+FROM metric_forecast_accuracy GROUP BY forecast_type;
+
+-- Q12b. Cluster-based model selection: how each way of choosing the model scores on the backtest
+SELECT strategy, description, wmape, wmape_menu_item, wmape_bundle, models_used, selected
+FROM ml_model_selection_strategies ORDER BY wmape;
+
+-- Q12c. Champion model per selection group (demand-pattern cluster x product role)
+SELECT selection_group, candidate AS champion, series, wmape, bias
+FROM ml_model_leaderboard WHERE evaluation = 'production' AND is_champion ORDER BY actual_units DESC;
 
 -- Q13. Upcoming strong and weak dates (chain)
 SELECT date, tickets, baseline_tickets, tickets_uplift, classification, drivers

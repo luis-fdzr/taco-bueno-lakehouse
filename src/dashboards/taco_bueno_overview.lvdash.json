@@ -4,76 +4,91 @@
       "name": "c40505a3",
       "displayName": "kpi_totals",
       "queryLines": [
-        "SELECT sum(net_sales) AS net_sales, sum(tickets) AS tickets, sum(net_sales) / sum(tickets) AS avg_ticket,\n",
-        "       count(DISTINCT store_id) AS stores, count(DISTINCT business_date) AS days,\n",
-        "       sum(net_sales) / count(*) AS net_sales_per_store_day\n",
-        "FROM mv_daily_store_sales\n"
+        "SELECT MEASURE(net_sales) AS net_sales, MEASURE(tickets) AS tickets, MEASURE(avg_ticket) AS avg_ticket,\n",
+        "       MEASURE(stores) AS stores, MEASURE(days) AS days, MEASURE(net_sales_per_store_day) AS net_sales_per_store_day\n",
+        "FROM metric_store_sales\n"
       ]
     },
     {
       "name": "28036736",
       "displayName": "kpis_monthly",
       "queryLines": [
-        "SELECT month, net_sales_per_store_day, tickets_per_store_day, avg_ticket\n",
-        "FROM mv_executive_kpis\n"
+        "SELECT month, MEASURE(net_sales_per_store_day) AS net_sales_per_store_day,\n",
+        "       MEASURE(tickets_per_store_day) AS tickets_per_store_day, MEASURE(avg_ticket) AS avg_ticket\n",
+        "FROM metric_store_sales GROUP BY month\n"
       ]
     },
     {
       "name": "a0ca5dce",
       "displayName": "yoy_long",
       "queryLines": [
-        "SELECT month, 'Net sales per store-day' AS metric, round(net_sales_per_store_day_yoy * 100, 1) AS yoy_pct FROM mv_executive_kpis WHERE yoy_comparable\n",
-        "UNION ALL SELECT month, 'Tickets per store-day', round(tickets_per_store_day_yoy * 100, 1) FROM mv_executive_kpis WHERE yoy_comparable\n",
-        "UNION ALL SELECT month, 'Average ticket', round(avg_ticket_yoy * 100, 1) FROM mv_executive_kpis WHERE yoy_comparable\n"
+        "WITH m AS (\n",
+        "  SELECT month, MEASURE(net_sales_per_store_day_yoy) AS sales, MEASURE(tickets_per_store_day_yoy) AS traffic,\n",
+        "         MEASURE(avg_ticket_yoy) AS ticket, MEASURE(days) AS days, MEASURE(days_ly) AS days_ly\n",
+        "  FROM metric_store_sales GROUP BY month\n",
+        ")\n",
+        "SELECT month, metric, round(value * 100, 1) AS yoy_pct\n",
+        "FROM m LATERAL VIEW stack(3, 'Net sales per store-day', sales, 'Tickets per store-day', traffic,\n",
+        "                             'Average ticket', ticket) s AS metric, value\n",
+        "WHERE days >= 25 AND days_ly >= 25\n"
       ]
     },
     {
       "name": "42edb651",
       "displayName": "channel_month",
       "queryLines": [
-        "SELECT month, 'Drive-thru' AS channel, round(drive_thru_share * 100, 1) AS share_pct FROM mv_executive_kpis WHERE new_pos_share > 0.99\n",
-        "UNION ALL SELECT month, 'In-store', round(in_store_share * 100, 1) FROM mv_executive_kpis WHERE new_pos_share > 0.99\n",
-        "UNION ALL SELECT month, 'Delivery & digital', round(delivery_share * 100, 1) FROM mv_executive_kpis WHERE new_pos_share > 0.99\n"
+        "WITH m AS (\n",
+        "  SELECT month, MEASURE(drive_thru_share) AS drive_thru, MEASURE(in_store_share) AS in_store,\n",
+        "         MEASURE(delivery_share) AS delivery, MEASURE(new_pos_share) AS new_pos\n",
+        "  FROM metric_store_sales GROUP BY month\n",
+        ")\n",
+        "SELECT month, channel, round(share * 100, 1) AS share_pct\n",
+        "FROM m LATERAL VIEW stack(3, 'Drive-thru', drive_thru, 'In-store', in_store, 'Delivery & digital', delivery) s AS channel, share\n",
+        "WHERE new_pos > 0.99\n"
       ]
     },
     {
       "name": "d9b6d3ce",
       "displayName": "markets",
       "queryLines": [
-        "SELECT market, count(DISTINCT store_id) AS stores, round(avg(net_sales), 0) AS net_sales_per_store_day,\n",
-        "       round(sum(net_sales) / sum(tickets), 2) AS avg_ticket, round(sum(net_sales_delivery) / sum(net_sales) * 100, 1) AS delivery_pct\n",
-        "FROM mv_daily_store_sales WHERE pos_system = 'New' GROUP BY market\n"
+        "SELECT market, MEASURE(stores) AS stores, round(MEASURE(net_sales_per_store_day), 0) AS net_sales_per_store_day,\n",
+        "       round(MEASURE(avg_ticket), 2) AS avg_ticket, round(MEASURE(delivery_share) * 100, 1) AS delivery_pct\n",
+        "FROM metric_store_sales WHERE pos_system = 'New' GROUP BY market\n"
       ]
     },
     {
       "name": "d194b1e0",
       "displayName": "weekday",
       "queryLines": [
-        "SELECT concat(CAST((day_of_week + 5) % 7 + 1 AS STRING), '. ', substr(day_name, 1, 3)) AS weekday,\n",
-        "       round(avg(net_sales), 0) AS net_sales_per_store, round(avg(tickets), 1) AS tickets_per_store\n",
-        "FROM mv_daily_store_sales GROUP BY 1\n"
+        "SELECT concat(CAST(weekday_number AS STRING), '. ', substr(weekday, 1, 3)) AS weekday,\n",
+        "       round(MEASURE(net_sales_per_store_day), 0) AS net_sales_per_store,\n",
+        "       round(MEASURE(tickets_per_store_day), 1) AS tickets_per_store\n",
+        "FROM metric_store_sales GROUP BY weekday_number, weekday\n"
       ]
     },
     {
       "name": "90d041af",
       "displayName": "daypart",
       "queryLines": [
-        "SELECT '1. Breakfast' AS daypart, round(sum(net_sales_breakfast) / sum(net_sales) * 100, 1) AS share_pct FROM mv_daily_store_sales\n",
-        "UNION ALL SELECT '2. Lunch', round(sum(net_sales_lunch) / sum(net_sales) * 100, 1) FROM mv_daily_store_sales\n",
-        "UNION ALL SELECT '3. Afternoon', round(sum(net_sales_afternoon) / sum(net_sales) * 100, 1) FROM mv_daily_store_sales\n",
-        "UNION ALL SELECT '4. Dinner', round(sum(net_sales_dinner) / sum(net_sales) * 100, 1) FROM mv_daily_store_sales\n",
-        "UNION ALL SELECT '5. Late night', round(sum(net_sales_late_night) / sum(net_sales) * 100, 1) FROM mv_daily_store_sales\n"
+        "WITH m AS (\n",
+        "  SELECT MEASURE(breakfast_share) AS b, MEASURE(lunch_share) AS l, MEASURE(afternoon_share) AS a,\n",
+        "         MEASURE(dinner_share) AS d, MEASURE(late_night_share) AS n\n",
+        "  FROM metric_store_sales\n",
+        ")\n",
+        "SELECT daypart, round(share * 100, 1) AS share_pct\n",
+        "FROM m LATERAL VIEW stack(5, '1. Breakfast', b, '2. Lunch', l, '3. Afternoon', a, '4. Dinner', d,\n",
+        "                             '5. Late night', n) s AS daypart, share\n"
       ]
     },
     {
       "name": "f31b91a7",
       "displayName": "holidays",
       "queryLines": [
-        "SELECT holiday_name, round((sum(net_sales) / sum(baseline_net_sales_4w) - 1) * 100, 1) AS lift_pct,\n",
-        "       count(DISTINCT business_date) AS dates\n",
-        "FROM mv_daily_store_sales\n",
-        "WHERE holiday_name IS NOT NULL AND baseline_net_sales_4w IS NOT NULL\n",
-        "GROUP BY holiday_name\n"
+        "SELECT holiday AS holiday_name, round(MEASURE(net_sales_lift_vs_baseline) * 100, 1) AS lift_pct,\n",
+        "       MEASURE(days) AS dates\n",
+        "FROM metric_store_sales\n",
+        "WHERE holiday <> 'No holiday'\n",
+        "GROUP BY holiday\n"
       ]
     },
     {
@@ -103,8 +118,8 @@
       "name": "cea8248c",
       "displayName": "forecast_totals",
       "queryLines": [
-        "SELECT sum(tickets_forecast) AS tickets, sum(net_sales_forecast) AS net_sales\n",
-        "FROM ml_market_forecast\n"
+        "SELECT MEASURE(tickets_forecast) AS tickets, MEASURE(net_sales_forecast) AS net_sales\n",
+        "FROM metric_market_forecast\n"
       ]
     },
     {
@@ -149,14 +164,39 @@
       "name": "62e960e3",
       "displayName": "accuracy",
       "queryLines": [
-        "SELECT CASE series_type WHEN 'product_units' THEN 'Products and combos (units)'\n",
-        "                        WHEN 'tickets_per_store' THEN 'Tickets per store, by market'\n",
-        "                        ELSE 'Net sales per store, by market' END AS `Forecast`,\n",
-        "       count(DISTINCT series_key) AS `Series`,\n",
-        "       round(sum(abs(actual - forecast)) / sum(actual) * 100, 1) AS `Forecast WAPE %`,\n",
-        "       round(sum(abs(actual - baseline)) / sum(actual) * 100, 1) AS `Seasonal naive WAPE %`\n",
-        "FROM ml_forecast_backtest\n",
-        "GROUP BY series_type\n"
+        "SELECT forecast_type AS `Forecast`, MEASURE(series_count) AS `Series`,\n",
+        "       round(MEASURE(wmape) * 100, 1) AS `Forecast WMAPE %`,\n",
+        "       round(MEASURE(baseline_wmape) * 100, 1) AS `Seasonal naive WMAPE %`\n",
+        "FROM metric_forecast_accuracy\n",
+        "GROUP BY forecast_type\n"
+      ]
+    },
+    {
+      "name": "feb940b6",
+      "displayName": "selection_strategies",
+      "queryLines": [
+        "SELECT CASE strategy WHEN 'cluster_role' THEN '1. Per cluster and product role (in use)'\n",
+        "                     WHEN 'cluster' THEN '2. Per demand-pattern cluster'\n",
+        "                     WHEN 'global' THEN '3. One model for all series'\n",
+        "                     WHEN 'series' THEN '4. Per series, all candidates'\n",
+        "                     WHEN 'baseline' THEN '5. Seasonal naive for every series'\n",
+        "                     ELSE '6. Previous method (per series, one window)' END AS `Model selection`,\n",
+        "       round(wmape * 100, 2) AS `WMAPE %`, round(wmape_menu_item * 100, 2) AS `Menu items %`,\n",
+        "       round(wmape_bundle * 100, 2) AS `Bundles %`\n",
+        "FROM ml_model_selection_strategies\n",
+        "ORDER BY 1\n"
+      ]
+    },
+    {
+      "name": "de0c8bde",
+      "displayName": "cluster_champions",
+      "queryLines": [
+        "SELECT selection_group AS `Selection group (cluster \u00b7 role)`, candidate AS `Champion model`,\n",
+        "       series AS `Series`, round(wmape * 100, 1) AS `WMAPE % (latest 4 folds)`,\n",
+        "       round(bias * 100, 1) AS `Bias %`\n",
+        "FROM ml_model_leaderboard\n",
+        "WHERE evaluation = 'production' AND is_champion\n",
+        "ORDER BY actual_units DESC\n"
       ]
     },
     {
@@ -185,18 +225,19 @@
       "name": "c701967b",
       "displayName": "segments_market",
       "queryLines": [
-        "SELECT market, segment_name AS segment, count(*) AS stores\n",
-        "FROM ml_store_segments GROUP BY market, segment_name\n"
+        "SELECT market, store_segment AS segment, MEASURE(stores) AS stores\n",
+        "FROM metric_store_sales WHERE store_segment <> 'Not segmented' GROUP BY market, store_segment\n"
       ]
     },
     {
       "name": "047f342a",
       "displayName": "top_products",
       "queryLines": [
-        "SELECT product_name, round(sales_amount, 0) AS sales\n",
-        "FROM mv_dim_product\n",
+        "SELECT product_name, round(MEASURE(sales_amount), 0) AS sales\n",
+        "FROM metric_product_demand\n",
         "WHERE product_role IN ('Menu item', 'Bundle')\n",
-        "ORDER BY sales_amount DESC LIMIT 15\n"
+        "GROUP BY product_name\n",
+        "ORDER BY sales DESC LIMIT 15\n"
       ]
     },
     {
@@ -213,12 +254,10 @@
       "name": "a15d5a03",
       "displayName": "dq_totals",
       "queryLines": [
-        "SELECT round(sum(reconciliation_rate * tickets) / sum(tickets) * 100, 2) AS reconciled_pct,\n",
-        "       sum(quarantined_rows) AS quarantined_rows,\n",
-        "       count_if(day_status = 'Missing file') AS missing_days,\n",
-        "       sum(reused_check_numbers) AS reused_check_numbers,\n",
+        "SELECT round(MEASURE(reconciliation_rate) * 100, 2) AS reconciled_pct, MEASURE(quarantined_rows) AS quarantined_rows,\n",
+        "       MEASURE(missing_days) AS missing_days, MEASURE(reused_check_numbers) AS reused_check_numbers,\n",
         "       (SELECT count(*) FROM mv_dim_store WHERE has_sales AND latitude IS NULL) AS stores_without_location\n",
-        "FROM mv_data_quality_daily\n"
+        "FROM metric_data_quality\n"
       ]
     },
     {
@@ -1806,12 +1845,12 @@
                       "expression": "`Series`"
                     },
                     {
-                      "name": "Forecast WAPE %",
-                      "expression": "`Forecast WAPE %`"
+                      "name": "Forecast WMAPE %",
+                      "expression": "`Forecast WMAPE %`"
                     },
                     {
-                      "name": "Seasonal naive WAPE %",
-                      "expression": "`Seasonal naive WAPE %`"
+                      "name": "Seasonal naive WMAPE %",
+                      "expression": "`Seasonal naive WMAPE %`"
                     }
                   ],
                   "disaggregated": true
@@ -1897,9 +1936,9 @@
                     "preserveWhitespace": false,
                     "useMonospaceFont": false,
                     "visible": true,
-                    "fieldName": "Forecast WAPE %",
-                    "displayName": "Forecast WAPE %",
-                    "title": "Forecast WAPE %",
+                    "fieldName": "Forecast WMAPE %",
+                    "displayName": "Forecast WMAPE %",
+                    "title": "Forecast WMAPE %",
                     "order": 100002,
                     "type": "float",
                     "displayAs": "number",
@@ -1925,9 +1964,9 @@
                     "preserveWhitespace": false,
                     "useMonospaceFont": false,
                     "visible": true,
-                    "fieldName": "Seasonal naive WAPE %",
-                    "displayName": "Seasonal naive WAPE %",
-                    "title": "Seasonal naive WAPE %",
+                    "fieldName": "Seasonal naive WMAPE %",
+                    "displayName": "Seasonal naive WMAPE %",
+                    "title": "Seasonal naive WMAPE %",
                     "order": 100003,
                     "type": "float",
                     "displayAs": "number",
@@ -1938,7 +1977,9 @@
               },
               "frame": {
                 "showTitle": true,
-                "title": "Backtest accuracy, Jul 1 to Sep 27, 2026 (lower is better)"
+                "title": "Backtest accuracy, Jul 1 to Sep 27, 2026 (lower is better)",
+                "showDescription": true,
+                "description": "WMAPE = sum of absolute errors / sum of actuals, from the metric view metric_forecast_accuracy."
               },
               "allowHTMLByDefault": false,
               "condensed": true,
@@ -2151,6 +2192,383 @@
           "position": {
             "x": 3,
             "y": 23,
+            "width": 3,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "75661f40",
+            "textbox_spec": "## Cluster-based model selection\nEight candidate models are backtested on four rolling forecast origins. In each selection group (demand-pattern cluster x menu item / bundle) the model with the lowest pooled WMAPE forecasts every product of the group. The comparison scores each way of choosing on the Jul 1 - Sep 27 backtest, with the choice made on the windows before it."
+          },
+          "position": {
+            "x": 0,
+            "y": 28,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "c0895f36",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "feb940b6",
+                  "fields": [
+                    {
+                      "name": "Model selection",
+                      "expression": "`Model selection`"
+                    },
+                    {
+                      "name": "WMAPE %",
+                      "expression": "`WMAPE %`"
+                    },
+                    {
+                      "name": "Menu items %",
+                      "expression": "`Menu items %`"
+                    },
+                    {
+                      "name": "Bundles %",
+                      "expression": "`Bundles %`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "Model selection",
+                    "displayName": "Model selection",
+                    "title": "Model selection",
+                    "order": 100000,
+                    "type": "string",
+                    "displayAs": "string",
+                    "alignContent": "left"
+                  },
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "WMAPE %",
+                    "displayName": "WMAPE %",
+                    "title": "WMAPE %",
+                    "order": 100001,
+                    "type": "float",
+                    "displayAs": "number",
+                    "alignContent": "right",
+                    "numberFormat": "0,0.0"
+                  },
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "Menu items %",
+                    "displayName": "Menu items %",
+                    "title": "Menu items %",
+                    "order": 100002,
+                    "type": "float",
+                    "displayAs": "number",
+                    "alignContent": "right",
+                    "numberFormat": "0,0.0"
+                  },
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "Bundles %",
+                    "displayName": "Bundles %",
+                    "title": "Bundles %",
+                    "order": 100003,
+                    "type": "float",
+                    "displayAs": "number",
+                    "alignContent": "right",
+                    "numberFormat": "0,0.0"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Products and combos: WMAPE by way of choosing the model (lower is better)"
+              },
+              "allowHTMLByDefault": false,
+              "condensed": true,
+              "invisibleColumns": [],
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "withRowNumber": false
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 30,
+            "width": 3,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "fb5b6d64",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "de0c8bde",
+                  "fields": [
+                    {
+                      "name": "Selection group (cluster \u00b7 role)",
+                      "expression": "`Selection group (cluster \u00b7 role)`"
+                    },
+                    {
+                      "name": "Champion model",
+                      "expression": "`Champion model`"
+                    },
+                    {
+                      "name": "Series",
+                      "expression": "`Series`"
+                    },
+                    {
+                      "name": "WMAPE % (latest 4 folds)",
+                      "expression": "`WMAPE % (latest 4 folds)`"
+                    },
+                    {
+                      "name": "Bias %",
+                      "expression": "`Bias %`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "Selection group (cluster \u00b7 role)",
+                    "displayName": "Selection group (cluster \u00b7 role)",
+                    "title": "Selection group (cluster \u00b7 role)",
+                    "order": 100000,
+                    "type": "string",
+                    "displayAs": "string",
+                    "alignContent": "left"
+                  },
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "Champion model",
+                    "displayName": "Champion model",
+                    "title": "Champion model",
+                    "order": 100001,
+                    "type": "string",
+                    "displayAs": "string",
+                    "alignContent": "left"
+                  },
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "Series",
+                    "displayName": "Series",
+                    "title": "Series",
+                    "order": 100002,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "alignContent": "right",
+                    "numberFormat": "0,0"
+                  },
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "WMAPE % (latest 4 folds)",
+                    "displayName": "WMAPE % (latest 4 folds)",
+                    "title": "WMAPE % (latest 4 folds)",
+                    "order": 100003,
+                    "type": "float",
+                    "displayAs": "number",
+                    "alignContent": "right",
+                    "numberFormat": "0,0.0"
+                  },
+                  {
+                    "allowHTML": false,
+                    "allowSearch": false,
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "highlightLinks": false,
+                    "imageHeight": "",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "linkOpenInNewTab": true,
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "preserveWhitespace": false,
+                    "useMonospaceFont": false,
+                    "visible": true,
+                    "fieldName": "Bias %",
+                    "displayName": "Bias %",
+                    "title": "Bias %",
+                    "order": 100004,
+                    "type": "float",
+                    "displayAs": "number",
+                    "alignContent": "right",
+                    "numberFormat": "0,0.0"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Champion model per selection group (used for the forecast above)"
+              },
+              "allowHTMLByDefault": false,
+              "condensed": true,
+              "invisibleColumns": [],
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "withRowNumber": false
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 30,
             "width": 3,
             "height": 5
           }
