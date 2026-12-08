@@ -26,17 +26,17 @@ labeled AS (
   SELECT
     *,
     CASE
-      WHEN month = 1  AND day_of_month = 1 THEN 'New Year''s Day'
+      WHEN month = 1  AND day_of_month = 1 THEN 'New Year\'s Day'
       WHEN month = 1  AND day_of_week = 2 AND day_of_month BETWEEN 15 AND 21 THEN 'Martin Luther King Jr. Day'
       WHEN month = 2  AND day_of_week = 1 AND day_of_month BETWEEN 8 AND 14 THEN 'Super Bowl Sunday'
-      WHEN month = 2  AND day_of_month = 14 THEN 'Valentine''s Day'
-      WHEN month = 2  AND day_of_week = 2 AND day_of_month BETWEEN 15 AND 21 THEN 'Presidents'' Day'
-      WHEN month = 3  AND day_of_month = 17 THEN 'St. Patrick''s Day'
+      WHEN month = 2  AND day_of_month = 14 THEN 'Valentine\'s Day'
+      WHEN month = 2  AND day_of_week = 2 AND day_of_month BETWEEN 15 AND 21 THEN 'Presidents\' Day'
+      WHEN month = 3  AND day_of_month = 17 THEN 'St. Patrick\'s Day'
       WHEN calendar_date IN (DATE'2024-03-31', DATE'2025-04-20', DATE'2026-04-05', DATE'2027-03-28') THEN 'Easter Sunday'
       WHEN month = 5  AND day_of_month = 5 THEN 'Cinco de Mayo'
-      WHEN month = 5  AND day_of_week = 1 AND day_of_month BETWEEN 8 AND 14 THEN 'Mother''s Day'
+      WHEN month = 5  AND day_of_week = 1 AND day_of_month BETWEEN 8 AND 14 THEN 'Mother\'s Day'
       WHEN month = 5  AND day_of_week = 2 AND day_of_month >= 25 THEN 'Memorial Day'
-      WHEN month = 6  AND day_of_week = 1 AND day_of_month BETWEEN 15 AND 21 THEN 'Father''s Day'
+      WHEN month = 6  AND day_of_week = 1 AND day_of_month BETWEEN 15 AND 21 THEN 'Father\'s Day'
       WHEN month = 6  AND day_of_month = 19 THEN 'Juneteenth'
       WHEN month = 7  AND day_of_month = 4 THEN 'Independence Day'
       WHEN month = 9  AND day_of_week = 2 AND day_of_month <= 7 THEN 'Labor Day'
@@ -47,14 +47,14 @@ labeled AS (
       WHEN month = 11 AND day_of_week = 6 AND day_of_month BETWEEN 23 AND 29 THEN 'Black Friday'
       WHEN month = 12 AND day_of_month = 24 THEN 'Christmas Eve'
       WHEN month = 12 AND day_of_month = 25 THEN 'Christmas Day'
-      WHEN month = 12 AND day_of_month = 31 THEN 'New Year''s Eve'
+      WHEN month = 12 AND day_of_month = 31 THEN 'New Year\'s Eve'
     END AS holiday_name
   FROM base
 )
 SELECT
   *,
   CASE
-    WHEN holiday_name IN ('New Year''s Day', 'Martin Luther King Jr. Day', 'Presidents'' Day', 'Memorial Day',
+    WHEN holiday_name IN ('New Year\'s Day', 'Martin Luther King Jr. Day', 'Presidents\' Day', 'Memorial Day',
                           'Juneteenth', 'Independence Day', 'Labor Day', 'Veterans Day', 'Thanksgiving Day',
                           'Christmas Day') THEN 'Federal holiday'
     WHEN holiday_name IN ('Super Bowl Sunday') THEN 'Sports moment'
