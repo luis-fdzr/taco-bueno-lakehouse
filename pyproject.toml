@@ -12,6 +12,23 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+    "pyyaml>=6.0",
+]
+# Forecasting library (src/forecasting) and its tests; the same versions the ML notebooks install.
+ml = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "scikit-learn==1.5.2",
+    "statsmodels==0.14.4",
+]
+# Ingestion mode adls_sync (src/ingestion/adls_pos_sync.py) and the metric-view publisher.
+azure = [
+    "azure-storage-file-datalake>=12.14",
+    "azure-identity>=1.15",
+]
+databricks = [
+    "databricks-sdk>=0.60",
+    "pyyaml>=6.0",
 ]
 
 [tool.pytest.ini_options]

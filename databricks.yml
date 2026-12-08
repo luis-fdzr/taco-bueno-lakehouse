@@ -14,8 +14,34 @@ variables:
     description: Schema where the pipeline, ML and quality tasks publish their tables.
     default: taco_bueno
   raw_volume_path:
-    description: Volume with the raw daily POS exports (TB_Daily_TLD_*.csv). Read-only for the project.
+    description: >-
+      Where the pipeline reads the daily POS exports (TB_Daily_TLD_*.csv) and the job's file-arrival trigger
+      watches. Read-only for the project. Ingestion modes (docs/10_pos_ingestion_modes.md): "volume" and
+      "adls_sync" use the managed raw volume below; "adls" points it to an external volume over the BI
+      team's Azure Data Lake folder, e.g. /Volumes/<catalog>/<schema>/taco-bueno-pos-adls.
     default: /Volumes/workspace/default/taco-bueno-raw
+  # Ingestion mode "adls_sync" only: a scheduled job copies new exports from ADLS into raw_volume_path.
+  adls_account:
+    description: ADLS Gen2 storage account of the BI team's data lake (mode adls_sync).
+    default: ""
+  adls_container:
+    description: Container (file system) where the POS exports are dumped (mode adls_sync).
+    default: ""
+  adls_folder:
+    description: Folder inside the container, searched recursively (mode adls_sync).
+    default: ""
+  adls_auth:
+    description: How the sync job authenticates to ADLS, service_principal or sas (mode adls_sync).
+    default: service_principal
+  adls_secret_scope:
+    description: Databricks secret scope with tenant-id, client-id, client-secret or sas-token (mode adls_sync).
+    default: taco-bueno-adls
+  adls_sync_schedule:
+    description: Quartz cron of the sync job, in America/Chicago (mode adls_sync). Default every hour at :05.
+    default: "0 5 * * * ?"
+  adls_sync_pause_status:
+    description: UNPAUSED to run the sync job on its schedule (mode adls_sync); PAUSED in the other modes.
+    default: PAUSED
   landing_volume_path:
     description: Volume where the ingestion task lands external and reference data (sports events, store locations).
     default: /Volumes/workspace/default/taco-bueno-landing

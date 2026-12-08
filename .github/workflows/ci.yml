@@ -14,9 +14,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,ml]"
       - name: Lint
-        run: ruff check src/ingestion tests
+        run: ruff check src/ingestion src/forecasting src/semantic tests
       - name: Unit tests
         run: pytest -q
 
